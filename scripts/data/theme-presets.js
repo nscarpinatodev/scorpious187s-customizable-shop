@@ -12,4 +12,4 @@ export {
   getAllThemes,
   getTheme,
   getThemeChoices,
-} from '/modules/scorpious187s-lib/scripts/theming/theme-presets.js';
+} from '../lib.js';

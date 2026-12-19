@@ -10,7 +10,7 @@
         "id": "scorpious187s-lib",
         "type": "module",
         "manifest": "https://github.com/nscarpinatodev/scorpious187s-lib/releases/latest/download/module.json",
-        "compatibility": { "minimum": "0.2.0" }
+        "compatibility": { "minimum": "0.4.0" }
       }
     ]
   },

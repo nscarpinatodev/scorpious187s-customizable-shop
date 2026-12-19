@@ -1,4 +1,4 @@
-import { LIB_ID } from '../constants.js';
+import { openThemeEditor } from '../lib.js';
 
 /**
  * Retired: the custom theme editor now lives in the shared library
@@ -8,9 +8,7 @@ import { LIB_ID } from '../constants.js';
  */
 export class ThemeEditorApp {
   render(_force) {
-    const theming = game.modules.get(LIB_ID)?.api?.theming;
-    if (theming) theming.openEditor();
-    else ui.notifications.error(`Theme editor requires the ${LIB_ID} module.`);
+    openThemeEditor();
     return this;
   }
 }

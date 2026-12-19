@@ -11,6 +11,7 @@ import { ShopApp } from './apps/shop-app.js';
 import { ShopConfigApp } from './apps/shop-config.js';
 import { ShopSettingsApp } from './apps/shop-settings.js';
 import { ThemeEditorApp } from './apps/theme-editor.js';
+import { registerTheming, isPrimaryGM, addTokenHudButton } from './lib.js';
 
 // ── Theming registration (shared library) ───────────────────────────────────
 
@@ -23,15 +24,16 @@ const INLINE_BG_TARGETS = [
   ['.scs-panel-body', 'var(--scs-bg-primary)',   null],
 ];
 
-// Foundry refuses to activate the module without its required lib, but guard
-// against odd states (lib disabled mid-session, load-order bugs) anyway.
+// The library's code is imported directly, but it also has to be ACTIVE: its
+// own init registers the family theme setting and stylesheet this module
+// relies on. Foundry refuses to activate the module without its required lib,
+// but guard against odd states (lib installed but disabled) anyway.
 let _libMissing = false;
 
 // ── Init ────────────────────────────────────────────────────────────────────
 
 Hooks.once('init', () => {
-  const lib = game.modules.get(LIB_ID)?.api;
-  if (!lib) {
+  if (!game.modules.get(LIB_ID)?.active) {
     _libMissing = true;
     Hooks.once('ready', () => ui.notifications.error(
       `${MODULE_ID} requires the "Scorpious187's Module Library" (${LIB_ID}) module. ` +
@@ -43,7 +45,7 @@ Hooks.once('init', () => {
   registerSettings();
   registerHandlebarsHelpers();
 
-  lib.theming.register({
+  registerTheming({
     moduleId: MODULE_ID,
     prefix: '--scs-',
     windowClass: 'scs-window',
@@ -66,9 +68,7 @@ Hooks.once('ready', async () => {
   // legacy theme setting so older sibling releases (which read it directly)
   // stay in sync. World write — primary GM only.
   Hooks.on('s187lib.themeChanged', (id) => {
-    const primaryGM = game.users.filter(u => u.isGM && u.active)
-      .sort((a, b) => a.id.localeCompare(b.id))[0];
-    if (game.user.id !== primaryGM?.id) return;
+    if (!isPrimaryGM()) return;
     if (game.settings.get(MODULE_ID, SETTINGS.THEME) !== id) {
       game.settings.set(MODULE_ID, SETTINGS.THEME, id);
     }
@@ -92,8 +92,7 @@ Hooks.once('ready', async () => {
       }
       case SOCKET_TYPES.TXN_REQUEST: {
         // Only the single primary active GM executes, to avoid double-runs.
-        const primaryGM = game.users.find(u => u.isGM && u.active);
-        if (!game.user.isGM || game.user.id !== primaryGM?.id) break;
+        if (!isPrimaryGM()) break;
 
         const requester = game.users.get(data.userId);
         // Resolve by UUID (handles unlinked-token actors) with an id fallback.
@@ -253,17 +252,10 @@ Hooks.on('renderApplicationV2', (app) => {
 });
 
 /** Token HUD button for actors marked as shops. */
-Hooks.on('renderTokenHUD', (hud, html, data) => {
-  const actor = hud?.object?.actor;
-  if (!actor || !actor.getFlag(MODULE_ID, FLAGS.IS_SHOP)) return;
-  const root = html instanceof HTMLElement ? html : html?.[0];
-  if (!root) return;
-  const col = root.querySelector('.col.left') ?? root.querySelector('.left');
-  if (!col) return;
-  const btn = document.createElement('div');
-  btn.className = 'control-icon scs-hud-shop';
-  btn.title = game.i18n.localize('SCS.Open');
-  btn.innerHTML = '<i class="fas fa-store"></i>';
-  btn.addEventListener('click', () => ShopApp.open(actor));
-  col.appendChild(btn);
+addTokenHudButton({
+  cssClass: 'scs-hud-shop',
+  icon: 'fas fa-store',
+  tooltip: () => game.i18n.localize('SCS.Open'),
+  condition: (actor) => !!actor.getFlag(MODULE_ID, FLAGS.IS_SHOP),
+  onClick: (actor) => ShopApp.open(actor),
 });

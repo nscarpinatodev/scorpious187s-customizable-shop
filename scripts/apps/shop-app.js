@@ -4,8 +4,11 @@ import {
 } from '../constants.js';
 import { ThemeManager } from '../theme-manager.js';
 import {
-  getCurrencyPreset, getItemBaseValue, getWealth, adjustWealth, baseLabel, isStarfinder2e,
+  getCurrencyPreset, getItemBaseValue, getWealth, adjustWealth, baseLabel,
 } from '../data/currency-presets.js';
+import {
+  primaryGM, itemTypeLabel, rawItemDescription, enrichItemDescription, extractItemStats,
+} from '../lib.js';
 import {
   getActiveBuyerActor, formatPrice, roundCoin, ensurePlayersCanObserve, canReadInventory,
 } from '../helpers.js';
@@ -430,224 +433,17 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       isBuy: side === SHOP_MODE.BUY,
       name: item.name,
       img: item.img || DEFAULT_ITEM_IMG,
-      typeLabel: ShopApp._typeLabel(item),
+      typeLabel: itemTypeLabel(item),
       priceLabel: side === SHOP_MODE.BUY
         ? game.i18n.localize('SCS.Item.BuyPrice')
         : game.i18n.localize('SCS.Item.SellPrice'),
       price: formatPrice(unit),
       infinite,
       stock: infinite ? game.i18n.localize('SCS.Item.Unlimited') : ShopApp._quantity(item),
-      stats: ShopApp._extractStats(item),
-      descriptionHTML: await ShopApp._enrich(ShopApp._rawDescription(item), item),
+      // System-aware stat block and description, from the shared library.
+      stats: extractItemStats(item),
+      descriptionHTML: await enrichItemDescription(rawItemDescription(item), item),
     };
-  }
-
-  static async _enrich(html, item) {
-    if (!html) return '';
-    const TE = foundry.applications?.ux?.TextEditor?.implementation ?? globalThis.TextEditor;
-    try {
-      return await TE.enrichHTML(html, { secrets: false, relativeTo: item });
-    } catch {
-      return html;
-    }
-  }
-
-  static _rawDescription(item) {
-    const d = item.system?.description;
-    if (typeof d === 'string') return d;
-    return d?.value ?? d?.full ?? d?.gm ?? '';
-  }
-
-  static _typeLabel(item) {
-    const key = `TYPES.Item.${item.type}`;
-    const loc = game.i18n.localize(key);
-    return loc === key ? (item.type ?? '').replace(/^\w/, c => c.toUpperCase()) : loc;
-  }
-
-  /**
-   * System-aware stat extraction (weapon damage, armor, etc.). Dispatches to a
-   * per-system extractor; unknown systems fall back to a generic reader.
-   * Returns [{ label, value }]; missing fields are skipped.
-   */
-  static _extractStats(item) {
-    const id = game.system?.id ?? '';
-    let stats;
-    if (id === 'dnd5e') stats = ShopApp._stats5e(item);
-    else if (id === 'pf2e' || isStarfinder2e()) stats = ShopApp._statsPf2e(item);
-    else if (id === 'fallout') stats = ShopApp._statsFallout(item);
-    else stats = ShopApp._statsGeneric(item);
-    return stats.filter(s => s.value !== undefined && s.value !== null && s.value !== '');
-  }
-
-  /** Title-case a key: "smallGuns" / "speed_penalty" → "Small Guns" / "Speed Penalty". */
-  static _titleCase(s) {
-    if (s === undefined || s === null || s === '') return undefined;
-    return String(s)
-      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-      .replace(/[_-]+/g, ' ')
-      .replace(/\b\w/g, c => c.toUpperCase())
-      .trim();
-  }
-
-  // ── D&D 5e ──────────────────────────────────────────────────────────────
-  static _stats5e(item) {
-    const get = (p) => foundry.utils.getProperty(item, `system.${p}`);
-    const out = [];
-    const push = (label, value) => { if (value !== undefined && value !== null && value !== '') out.push({ label, value: String(value) }); };
-
-    // Damage — v3+ `damage.base` ({number, denomination, types}) or v2 `damage.parts`.
-    const base = get('damage.base');
-    if (base && (base.number != null || base.denomination != null)) {
-      const die = base.denomination ? `d${base.denomination}` : '';
-      const bonus = base.bonus ? ` + ${base.bonus}` : '';
-      const types = base.types instanceof Set ? [...base.types]
-        : Array.isArray(base.types) ? base.types : (base.type ? [base.type] : []);
-      const typeStr = types.length ? ' ' + types.map(t => ShopApp._titleCase(t)).join('/') : '';
-      push('Damage', `${base.number ?? 1}${die}${bonus}${typeStr}`.trim());
-    } else {
-      const parts = get('damage.parts');
-      if (Array.isArray(parts) && parts.length) {
-        push('Damage', parts.map(p => Array.isArray(p) ? `${p[0]}${p[1] ? ' ' + ShopApp._titleCase(p[1]) : ''}` : p).join(', '));
-      }
-    }
-
-    const range = get('range.value');
-    if (range) push('Range', `${range}${get('range.long') ? '/' + get('range.long') : ''} ${get('range.units') || 'ft'}`.trim());
-
-    if (get('armor.value') != null) push('Armor Class', get('armor.value'));
-    if (get('armor.dex') != null) push('Max Dex', `+${get('armor.dex')}`);
-
-    push('Properties', ShopApp._dnd5eProperties(item));
-    const weight = typeof get('weight') === 'object' ? get('weight.value') : get('weight');
-    if (weight) push('Weight', `${weight} lb`);
-    push('Rarity', ShopApp._titleCase(get('rarity')));
-    if (get('attunement')) push('Attunement', 'Required');
-    return out;
-  }
-
-  static _dnd5eProperties(item) {
-    const p = foundry.utils.getProperty(item, 'system.properties');
-    let keys = [];
-    if (p instanceof Set) keys = [...p];
-    else if (Array.isArray(p)) keys = p;
-    else if (p && typeof p === 'object') keys = Object.entries(p).filter(([, v]) => v === true).map(([k]) => k);
-    if (!keys.length) return undefined;
-    const labels = CONFIG?.DND5E?.itemProperties ?? {};
-    return keys.map(k => labels[k]?.label ?? ShopApp._titleCase(k)).join(', ');
-  }
-
-  // ── Pathfinder 2e / Starfinder 2e ───────────────────────────────────────
-  static _statsPf2e(item) {
-    const get = (p) => foundry.utils.getProperty(item, `system.${p}`);
-    const out = [];
-    const push = (label, value) => { if (value !== undefined && value !== null && value !== '') out.push({ label, value: String(value) }); };
-
-    // Weapon damage: { dice, die: "d6", damageType }
-    const die = get('damage.die');
-    if (die) {
-      const dtype = get('damage.damageType');
-      push('Damage', `${get('damage.dice') ?? 1}${die}${dtype ? ' ' + ShopApp._titleCase(dtype) : ''}`);
-    }
-    if (get('range')) push('Range', `${get('range')} ft`);
-    if (get('reload.value') !== undefined && get('reload.value') !== null && get('reload.value') !== '') push('Reload', get('reload.value'));
-
-    // Armor / shield
-    if (get('acBonus') != null) push('AC Bonus', get('acBonus') >= 0 ? `+${get('acBonus')}` : get('acBonus'));
-    if (get('dexCap') != null) push('Dex Cap', `+${get('dexCap')}`);
-    if (get('checkPenalty')) push('Check Penalty', get('checkPenalty'));
-    if (get('speedPenalty')) push('Speed Penalty', get('speedPenalty'));
-    if (get('hardness')) push('Hardness', get('hardness'));
-    if (get('hp.max')) push('HP', get('hp.max'));
-
-    push('Category', ShopApp._titleCase(get('category')));
-    push('Group', ShopApp._titleCase(get('group')?.value ?? get('group')));
-
-    const bulk = get('bulk.value');
-    if (bulk != null) push('Bulk', bulk === 0 ? '—' : (bulk === 0.1 ? 'L' : bulk));
-    if (get('level.value')) push('Level', get('level.value'));
-    push('Rarity', ShopApp._titleCase(get('traits.rarity')));
-    const traits = get('traits.value');
-    if (Array.isArray(traits) && traits.length) push('Traits', traits.map(t => ShopApp._titleCase(t)).join(', '));
-    return out;
-  }
-
-  // ── Fallout 2d20 ────────────────────────────────────────────────────────
-  static _statsFallout(item) {
-    const get = (p) => foundry.utils.getProperty(item, `system.${p}`);
-    const out = [];
-    const push = (label, value) => { if (value !== undefined && value !== null && value !== '') out.push({ label, value: String(value) }); };
-
-    // Weapon — damage and its nested ranked sub-objects live under `damage`.
-    if (get('damage.rating') != null) push('Damage', `${get('damage.rating')} CD`);
-    push('Damage Type', ShopApp._falloutFlags(get('damage.damageType')));
-    push('Effects', ShopApp._falloutRanked(get('damage.damageEffect')));
-    push('Qualities', ShopApp._falloutRanked(get('damage.weaponQuality')));
-    push('Weapon Type', ShopApp._titleCase(get('weaponType')));
-    if (get('fireRate')) push('Fire Rate', get('fireRate'));
-    if (get('range')) push('Range', ShopApp._titleCase(typeof get('range') === 'object' ? get('range.value') : get('range')));
-    if (get('ammo')) push('Ammo', typeof get('ammo') === 'object' ? get('ammo.value') : get('ammo'));
-    if (get('ammoPerShot') && !get('melee')) push('Ammo / Shot', get('ammoPerShot'));
-
-    // Armor / apparel — resistances and coverage (field shapes vary by version).
-    const res = (...paths) => {
-      for (const p of paths) { const v = get(p); if (v != null) return (typeof v === 'object' ? v.value : v); }
-      return undefined;
-    };
-    const phys = res('resistance.physical', 'physicalRes.value', 'physical.value');
-    const enrg = res('resistance.energy', 'energyRes.value', 'energy.value');
-    const rad = res('resistance.radiation', 'radiationRes.value', 'radiation.value');
-    if (phys != null) push('Physical DR', phys);
-    if (enrg != null) push('Energy DR', enrg);
-    if (rad != null) push('Radiation DR', rad);
-    push('Covers', ShopApp._falloutFlags(get('location')));
-
-    const weight = typeof get('weight') === 'object' ? get('weight.value') : get('weight');
-    if (weight) push('Weight', `${weight} lbs`);
-    push('Rarity', ShopApp._falloutRarity(get('rarity')));
-    return out;
-  }
-
-  /** Boolean map → active keys: { physical:true, energy:false } → "Physical". */
-  static _falloutFlags(obj) {
-    if (!obj || typeof obj !== 'object') return obj ? ShopApp._titleCase(obj) : undefined;
-    const on = Object.entries(obj).filter(([, v]) => v === true).map(([k]) => ShopApp._titleCase(k));
-    return on.length ? on.join(', ') : undefined;
-  }
-
-  /** Ranked map → active entries: { piercing_x:{value:1}, inaccurate:{value:-2} } → "Piercing, Inaccurate -2". */
-  static _falloutRanked(obj) {
-    if (!obj || typeof obj !== 'object') return undefined;
-    const out = [];
-    for (const [key, v] of Object.entries(obj)) {
-      const val = (v && typeof v === 'object') ? v.value : v;
-      if (!val) continue; // 0 / null → quality not present
-      const name = ShopApp._titleCase(key.replace(/_x$/, ''));
-      out.push(val === 1 ? name : `${name} ${val}`);
-    }
-    return out.length ? out.join(', ') : undefined;
-  }
-
-  static _falloutRarity(r) {
-    if (r == null || r === '') return undefined;
-    const labels = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary'];
-    return typeof r === 'number' ? (labels[r] ?? `Rarity ${r}`) : ShopApp._titleCase(r);
-  }
-
-  // ── Generic fallback ────────────────────────────────────────────────────
-  static _statsGeneric(item) {
-    const get = (p) => foundry.utils.getProperty(item, `system.${p}`);
-    const out = [];
-    const push = (label, value) => { if (value !== undefined && value !== null && value !== '') out.push({ label, value: String(value) }); };
-    const parts = get('damage.parts');
-    if (Array.isArray(parts) && parts.length) push('Damage', parts.map(p => Array.isArray(p) ? p.filter(Boolean).join(' ') : p).join(', '));
-    else if (get('damage.value')) push('Damage', `${get('damage.value')}${get('damage.type') ? ' ' + get('damage.type') : ''}`);
-    else if (typeof get('damage') === 'string') push('Damage', get('damage'));
-    push('Range', get('range.value') ?? (typeof get('range') === 'object' ? undefined : get('range')));
-    push('Armor', get('armor.value') ?? get('ac.value') ?? get('acBonus'));
-    const weight = typeof get('weight') === 'object' ? get('weight.value') : get('weight');
-    if (weight) push('Weight', weight);
-    push('Rarity', ShopApp._titleCase(get('rarity')));
-    return out;
   }
 
   // ── Checkout ───────────────────────────────────────────────────────────
@@ -685,7 +481,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** Player path: ask an active GM to run the transaction; await the result. */
   _requestTransaction(payload) {
-    if (!game.users.some(u => u.isGM && u.active)) {
+    if (!primaryGM()) {
       return Promise.resolve({ ok: false, message: game.i18n.localize('SCS.Warn.NoGM') });
     }
     const requestId = foundry.utils.randomID();

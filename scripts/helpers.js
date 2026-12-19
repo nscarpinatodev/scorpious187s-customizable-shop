@@ -1,24 +1,21 @@
-import { MODULE_ID, LIB_ID } from './constants.js';
+import { MODULE_ID } from './constants.js';
+import { registerHelpers, preloadTemplates as preloadModuleTemplates } from './lib.js';
 
 /** Register Handlebars helpers used by SCS templates. */
 export function registerHandlebarsHelpers() {
   // scs-eq, scs-ne, scs-or, scs-and, scs-not, scs-gt, scs-abs, concat, ...
   // come from the shared library.
-  game.modules.get(LIB_ID)?.api?.utils.registerHelpers('scs');
+  registerHelpers('scs');
 }
 
 /** Pre-load all SCS Handlebars templates. */
 export async function preloadTemplates() {
-  const base = `modules/${MODULE_ID}/templates`;
-  const paths = [
-    `${base}/shop.hbs`,
-    `${base}/shop-config.hbs`,
-    `${base}/theme-editor.hbs`,
-    `${base}/shop-settings.hbs`,
-  ];
-  // loadTemplates was namespaced under foundry.applications.handlebars in v13+.
-  const loader = foundry.applications?.handlebars?.loadTemplates ?? loadTemplates;
-  return loader(paths);
+  return preloadModuleTemplates(MODULE_ID, [
+    'shop.hbs',
+    'shop-config.hbs',
+    'theme-editor.hbs',
+    'shop-settings.hbs',
+  ]);
 }
 
 /**
