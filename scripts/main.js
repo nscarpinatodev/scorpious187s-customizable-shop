@@ -1,6 +1,6 @@
 /**
  * Scorpious187's Customizable Shop — main entry point
- * Foundry VTT v13/v14
+ * Foundry VTT v14
  */
 
 import { MODULE_ID, LIB_ID, SOCKET_NAME, SOCKET_TYPES, SETTINGS, FLAGS } from './constants.js';
@@ -163,7 +163,7 @@ Hooks.on('getActorSheetHeaderButtons', (sheet, buttons) => {
   });
 });
 
-/** Header control on ApplicationV2 actor sheets (v13+). */
+/** Header control on ApplicationV2 actor sheets. */
 Hooks.on('getHeaderControlsApplicationV2', (app, controls) => {
   const actor = app?.document;
   if (!actor || actor.documentName !== 'Actor' || actor.type === 'character') return;
@@ -175,15 +175,13 @@ Hooks.on('getHeaderControlsApplicationV2', (app, controls) => {
   });
 });
 
-/** Resolve the actor for a directory entry, across jQuery (v12) / element (v13). */
+/** Resolve the actor for a directory entry. */
 function _entryActor(li) {
-  const el = li?.dataset ? li : (li?.[0] ?? li?.currentTarget ?? null);
-  const id = el?.dataset?.documentId ?? el?.dataset?.entryId ?? el?.dataset?.actorId
-    ?? el?.closest?.('[data-entry-id],[data-document-id]')?.dataset?.entryId;
+  const id = li?.dataset?.entryId ?? li?.closest?.('[data-entry-id]')?.dataset?.entryId;
   return id ? game.actors.get(id) : null;
 }
 
-/** Right-click context menu in the Actors directory (v12 + v13 hook names). */
+/** Right-click context menu in the Actors directory. */
 function _addActorContext(options) {
   options.push(
     {
@@ -200,8 +198,6 @@ function _addActorContext(options) {
     },
   );
 }
-Hooks.on('getActorDirectoryEntryContext', (html, options) => _addActorContext(options));
-// v13 renamed the directory context hook on some builds.
 Hooks.on('getActorContextOptions', (directory, options) => _addActorContext(options));
 
 /**
