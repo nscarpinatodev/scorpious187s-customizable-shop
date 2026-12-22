@@ -18,7 +18,8 @@ import { registerTheming, isPrimaryGM, addTokenHudButton } from './lib.js';
 // Foundry's stylesheet overrides chrome with high-specificity rules; the
 // library punches through with inline !important var() references.
 const INLINE_BG_TARGETS = [
-  ['.scs-window',     'var(--scs-bg-secondary)', 'var(--scs-text-primary)'],
+  // A HUD design sets --scs-window-fill, since some show the map between panels.
+  ['.scs-window',     'var(--scs-window-fill, var(--scs-bg-secondary))', 'var(--scs-text-primary)'],
   ['.scs-titlebar',   'var(--scs-bg-header)',    'var(--scs-text-header)'],
   ['.scs-panel',      'var(--scs-bg-primary)',   null],
   ['.scs-panel-body', 'var(--scs-bg-primary)',   null],

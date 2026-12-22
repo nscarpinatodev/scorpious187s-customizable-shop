@@ -7,11 +7,12 @@ import {
   getCurrencyPreset, getItemBaseValue, getWealth, adjustWealth, baseLabel,
 } from '../data/currency-presets.js';
 import {
-  primaryGM, isPrimaryGM, itemTypeLabel, rawItemDescription, enrichItemDescription, extractItemStats,
+  primaryGM, isPrimaryGM, itemTypeLabel, itemRarity, rawItemDescription, enrichItemDescription, extractItemStats,
 } from '../lib.js';
 import {
   getActiveBuyerActor, formatPrice, roundCoin, ensurePlayersCanObserve, canReadInventory,
 } from '../helpers.js';
+import { designForTheme, designSize, rarityTier, buildTabs } from '../data/hud-designs.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -67,13 +68,14 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       openConfig()               { this._openConfig(); },
       showToPlayers()            { this._showToPlayers(); },
       viewLog()                  { this._viewLog(); },
+      setCategory(event, target) { this._setCategory(target.dataset.category); },
     },
   };
 
   static PARTS = {
     shop: {
       template: `modules/${MODULE_ID}/templates/shop.hbs`,
-      scrollable: ['.scs-inventory-body', '.scs-cart-rows'],
+      scrollable: ['.scs-inventory-body', '.scs-cart-rows', '.scsd-items', '.scsd-lines'],
     },
   };
 
@@ -84,13 +86,19 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // Unique id per merchant so multiple shops can be open at once. Set via
     // options so ApplicationV2 uses it for the element id (a get id() override
     // would not change the internally-stored id).
-    super({ id: `scs-shop-${actor.id}`, ...options });
+    const design = designForTheme(ThemeManager.drawnThemeId(actor));
+    super({ id: `scs-shop-${actor.id}`, position: designSize(design), ...options });
     this.actor = actor;
     this._mode = SHOP_MODE.BUY;
     /** @type {Map<string, object>} key `${side}::${itemId}` → cart line */
     this._cart = new Map();
     /** @type {{side: string, itemId: string}|null} currently inspected item */
     this._detail = null;
+    /** HUD design the window is drawn in, or null for the standard window. */
+    this._design = design;
+    /** Chosen category tab and search text (HUD designs only). */
+    this._category = '';
+    this._query = '';
   }
 
   get title() {
@@ -253,6 +261,119 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       .filter(row => row.qty > 0);
   }
 
+  // ── HUD designs ────────────────────────────────────────────────────────
+
+  /** @override A HUD design has its own template; everything else is shared. */
+  _configureRenderParts(options) {
+    const parts = super._configureRenderParts(options);
+    const design = designForTheme(ThemeManager.drawnThemeId(this.actor));
+    if (design) parts.shop.template = `modules/${MODULE_ID}/templates/shop-hud.hbs`;
+    return parts;
+  }
+
+  /**
+   * What the HUD designs show beyond the standard window: category tabs, rarity
+   * colors, what is already in the cart, the buyer's purse, and an item panel
+   * that is always open.
+   */
+  async _designContext(design, themeId, base, buyer) {
+    const source = base.isBuy ? this.actor : buyer;
+    const rows = !base.canRead ? [] : base.inventory.map(row => {
+      const item = source.items.get(row.id);
+      const inCart = this._cart.get(`${this._mode}::${row.id}`)?.qty ?? 0;
+      return {
+        ...row,
+        type: itemTypeLabel(item),
+        tier: rarityTier(itemRarity(item)),
+        equipped: !base.isBuy && ShopApp._isEquipped(item),
+        unitLabel: formatPrice(row.unit),
+        inCart,
+        soldOut: !row.infinite && inCart >= row.qty,
+      };
+    });
+    const { tabs, shown } = buildTabs(rows, this._category, {
+      all: game.i18n.localize('SCS.Design.AllGoods'),
+      other: game.i18n.localize('SCS.Design.Other'),
+    });
+
+    // With nothing picked, the panel shows the first item in the list.
+    let detail = base.canRead ? base.detail : null;
+    if (!detail && shown.length) {
+      detail = await this._buildDetail(buyer, { side: this._mode, itemId: shown[0].id });
+    }
+    if (detail) {
+      const row = rows.find(r => r.id === detail.itemId && detail.side === this._mode);
+      const item = (detail.isBuy ? this.actor : buyer).items.get(detail.itemId);
+      Object.assign(detail, { tier: rarityTier(itemRarity(item)), soldOut: !!row?.soldOut });
+      if (row) row.selected = true;
+    }
+
+    const wealth = buyer ? getWealth(this._preset, buyer) : NaN;
+    const left = roundCoin(wealth - base.net);
+    const purse = !Number.isFinite(wealth) ? null : {
+      label: formatPrice(wealth),
+      leftLabel: formatPrice(Math.abs(left)),
+      short: left < 0,
+    };
+
+    return {
+      design, tabs, rows: shown, detail, purse,
+      dark: themeId.endsWith('-dark'),
+      query: this._query,
+      cantDeal: base.cartEmpty || !!purse?.short,
+      verb: game.i18n.localize(base.isBuy ? 'SCS.Shop.Buy' : 'SCS.Shop.Sell'),
+    };
+  }
+
+  /** Dress the window for its design, or undress it for the standard one. */
+  _applyDesign(design) {
+    const el = this.element;
+    if (design) el.dataset.scsDesign = design;
+    else delete el.dataset.scsDesign;
+    ThemeManager.setOwnVars(el, design ? ThemeManager.drawnThemeId(this.actor) : null);
+
+    const search = el.querySelector('.scsd-search');
+    search?.addEventListener('input', () => { this._query = search.value; this._filterRows(); });
+    this._filterRows();
+  }
+
+  /** Hide the stock rows that don't match the search box. */
+  _filterRows() {
+    const rows = [...this.element.querySelectorAll('.scsd-item')];
+    const query = this._query.trim().toLowerCase();
+    for (const row of rows) row.hidden = !row.dataset.name.toLowerCase().includes(query);
+    const none = this.element.querySelector('.scsd-nomatch');
+    if (none) none.hidden = !rows.length || rows.some(row => !row.hidden);
+  }
+
+  /**
+   * The library re-stamps the window whenever its theme may have changed, such
+   * as when a player puts on another HUD device. A new design needs a new
+   * render; the same design only needs its colors again.
+   */
+  _onThemeStamped() {
+    if (!this.rendered) return;
+    const themeId = ThemeManager.drawnThemeId(this.actor);
+    const design = designForTheme(themeId);
+    if (!design && !this._design) return;
+    if (themeId === this._drawnTheme) {
+      ThemeManager.setOwnVars(this.element, themeId);
+      return;
+    }
+    // Follow the new design's size, unless the user has resized the window.
+    const old = designSize(this._design);
+    if (design !== this._design && this.position.width === old.width && this.position.height === old.height) {
+      this.setPosition(designSize(design));
+    }
+    this.render();
+  }
+
+  _setCategory(category) {
+    this._category = category ?? '';
+    this._detail = null;
+    this.render();
+  }
+
   // ── Context ────────────────────────────────────────────────────────────
 
   async _prepareContext(options) {
@@ -286,7 +407,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
     const detail = await this._buildDetail(buyer);
 
-    return {
+    const context = {
       ...ctx,
       isGM,
       themeId,
@@ -318,12 +439,22 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       netDirection: net > 0 ? 'pay' : (net < 0 ? 'receive' : 'even'),
       cartEmpty: this._cart.size === 0,
     };
+
+    this._drawnTheme = ThemeManager.drawnThemeId(this.actor);
+    this._design = designForTheme(this._drawnTheme);
+    if (this._design) {
+      Object.assign(context, await this._designContext(this._design, this._drawnTheme, context, buyer));
+    }
+    return context;
   }
 
   _onRender(context, options) {
     super._onRender(context, options);
     ThemeManager.applyToElement(this.element, context.themeId);
+    this._applyDesign(context.design ?? null);
     if (!this._hooked) {
+      this._themeObserver = new MutationObserver(() => this._onThemeStamped());
+      this._themeObserver.observe(this.element, { attributes: true, attributeFilter: ['data-scs-theme'] });
       const reapplyTheme = () =>
         ThemeManager.applyToElement(this.element, ThemeManager.resolveThemeId(this.actor));
       this._hookTheme = Hooks.on('scs.themeChanged', reapplyTheme);
@@ -363,6 +494,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     Hooks.off('deleteItem', this._hookItemD);
     Hooks.off('scs.systemConfigChanged', this._hookCfg);
     Hooks.off('controlToken', this._hookToken);
+    this._themeObserver?.disconnect();
     this._hooked = false;
     ShopApp.instances.delete(this.actor.id);
   }
@@ -373,6 +505,8 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (mode !== SHOP_MODE.BUY && mode !== SHOP_MODE.SELL) return;
     this._mode = mode;
     this._detail = null; // a detail may not exist on the other side
+    this._category = '';
+    this._query = '';
     this.render();
   }
 
@@ -447,10 +581,10 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.render();
   }
 
-  /** Resolve the inspected item and build its display context. */
-  async _buildDetail(buyer) {
-    if (!this._detail) return null;
-    const { side, itemId } = this._detail;
+  /** Resolve the inspected item (or the one given) and build its display context. */
+  async _buildDetail(buyer, inspected = this._detail) {
+    if (!inspected) return null;
+    const { side, itemId } = inspected;
     const sourceActor = side === SHOP_MODE.BUY ? this.actor : buyer;
     const item = sourceActor?.items.get(itemId);
     if (!item) { this._detail = null; return null; }

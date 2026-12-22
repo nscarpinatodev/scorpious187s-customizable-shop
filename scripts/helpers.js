@@ -12,6 +12,7 @@ export function registerHandlebarsHelpers() {
 export async function preloadTemplates() {
   return preloadModuleTemplates(MODULE_ID, [
     'shop.hbs',
+    'shop-hud.hbs',
     'shop-config.hbs',
     'theme-editor.hbs',
     'shop-settings.hbs',

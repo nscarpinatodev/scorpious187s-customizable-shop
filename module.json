@@ -29,7 +29,7 @@
     }
   ],
   "esmodules": ["scripts/main.js"],
-  "styles": ["styles/shop.css"],
+  "styles": ["styles/shop.css", "styles/hud-designs.css"],
   "languages": [
     {
       "lang": "en",
