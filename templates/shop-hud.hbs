@@ -8,21 +8,19 @@
       <span>{{line.qty}}</span>
       <button type="button" data-action="incLine" data-key="{{line.key}}" aria-label="{{localize 'SCS.Design.OneMore' name=line.name}}">+</button>
     </span>
-    <span class="scsd-price">{{#if (scs-eq line.side "sell")}}+{{/if}}{{line.lineTotalLabel}} <small>{{currencyLabel}}</small></span>
+    <span class="scsd-price">{{#if (scs-eq line.side "sell")}}+{{/if}}{{line.lineTotalLabel}}</span>
     <button type="button" class="scsd-remove" data-action="removeLine" data-key="{{line.key}}" aria-label="{{localize 'SCS.Design.Remove' name=line.name}}">&times;</button>
   </li>
 {{/inline}}
 
-<div class="scsd scsd-{{design}}{{#if dark}} scsd-dark{{/if}}">
+<div class="scsd scsd-{{layout}} scsd-{{design}}{{#if items}} scsd-items-{{items}}{{/if}}{{#if dark}} scsd-dark{{/if}}">
 
-  <div class="scsd-back" aria-hidden="true">
-    {{#if (scs-eq design "omni")}}
-      <svg width="100%" height="100%"><defs><pattern id="scsd-hex-{{partId}}" width="28" height="48.5" patternUnits="userSpaceOnUse"><path d="M14 0l14 8v16l-14 8L0 24V8zM14 32v16.5"/></pattern></defs><rect width="100%" height="100%" fill="url(#scsd-hex-{{partId}})"/></svg>
-    {{/if}}
-  </div>
+  <div class="scsd-back" aria-hidden="true">{{{art.back}}}{{#if scene}}<img src="{{scene.back}}" alt="" decoding="sync">{{/if}}</div>
+  {{#if scene}}<div class="scsd-props" aria-hidden="true"><img src="{{scene.front}}" alt="" decoding="sync"></div>{{/if}}
 
   <header class="scsd-sign scsd-panel">
     <h2>{{merchant.name}}</h2>
+    {{#if (scs-eq design "omni")}}<p class="scsd-prompt">{{#if isBuy}}{{localize "SCS.Design.PickBuy"}}{{else}}{{localize "SCS.Design.PickSell"}}{{/if}}</p>{{/if}}
     {{#if merchant.subtitle}}<p>{{merchant.subtitle}}</p>{{/if}}
     {{#if isGM}}
       <div class="scsd-tools">
@@ -35,15 +33,11 @@
 
   <section class="scsd-keeper scsd-panel">
     <div class="scsd-frame">
-      <div class="scsd-pic"><img src="{{merchant.img}}" alt=""></div>
-      {{#if (scs-eq design "omni")}}
-        <svg class="scsd-art" viewBox="0 0 300 300" aria-hidden="true"><polygon class="hot" points="260.9,214.0 150.0,278.0 39.1,214.0 39.1,86.0 150.0,22.0 260.9,86.0" stroke-width="3"/><polygon class="hot" points="271.2,220.0 150.0,290.0 28.8,220.0 28.8,80.0 150.0,10.0 271.2,80.0" stroke-opacity=".4" stroke-dasharray="26 14"/><path class="acc" d="M150 4v26M150 270v26M20 150H4M296 150h-16" stroke-width="3"/></svg>
-      {{/if}}
-      {{#if (scs-eq design "gdi")}}
-        <svg class="scsd-art" viewBox="0 0 300 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><path class="scsd-sweep" d="M150 150L292 60A168 168 0 00250 16z"/><circle class="hot" cx="150" cy="150" r="136" stroke-opacity=".5" stroke-width="2"/><circle class="hot" cx="150" cy="150" r="82" stroke-opacity=".3"/><path class="hot" d="M150 0v300M0 150h300" stroke-opacity=".3"/><circle class="blip" cx="246" cy="86" r="5"/><circle class="blip" cx="62" cy="214" r="5"/></svg>
-      {{/if}}
+      <div class="scsd-pic"><img src="{{merchant.img}}" alt="">{{#if (scs-eq design "cyberdeck")}}<img class="scsd-glitch" src="{{merchant.img}}" alt="">{{/if}}</div>
+      {{{art.frame}}}
     </div>
     <div class="scsd-who"><b>{{#if merchant.subtitle}}{{merchant.subtitle}}{{else}}{{merchant.name}}{{/if}}</b><span>{{localize "SCS.Shop.Merchant"}}</span></div>
+    {{#if (scs-eq design "logbook")}}<div class="scsd-stamp" aria-hidden="true">{{localize "SCS.Design.Wanted"}}</div>{{/if}}
   </section>
 
   <section class="scsd-mode scsd-panel">
@@ -57,7 +51,7 @@
   <section class="scsd-purse scsd-panel">
     {{#if hasBuyer}}
       <span>{{buyer.name}}</span>
-      {{#if purse}}<b>{{purse.label}} <small>{{currencyLabel}}</small></b>{{/if}}
+      {{#if purse}}<b style="--chars: {{purse.label.length}}">{{purse.label}}</b>{{/if}}
     {{else}}
       <span class="scsd-warn">{{localize "SCS.Shop.NoBuyerHint"}}</span>
     {{/if}}
@@ -67,6 +61,7 @@
     {{#each tabs as |tab|}}
       <button type="button" data-action="setCategory" data-category="{{tab.id}}" class="{{#if tab.active}}on{{/if}}" aria-pressed="{{#if tab.active}}true{{else}}false{{/if}}" title="{{tab.label}}"><span>{{tab.label}}</span></button>
     {{/each}}
+    {{#if (scs-eq layout "tower")}}<div class="scsd-car" style="--at: {{car.at}}; --from: {{car.from}}; --floors: {{car.floors}}" aria-hidden="true"><i></i></div>{{/if}}
   </nav>
 
   <section class="scsd-stock scsd-panel">
@@ -83,7 +78,7 @@
             <small>{{row.type}}</small>
           </button>
           <span class="scsd-qty">{{#if row.infinite}}&infin;{{else}}&times;{{row.qty}}{{/if}}</span>
-          <span class="scsd-price">{{row.unitLabel}} <small>{{../currencyLabel}}</small></span>
+          <span class="scsd-price">{{row.unitLabel}}</span>
           <button type="button" class="scsd-add" data-action="addItem" data-item-id="{{row.id}}" data-side="{{../mode}}" aria-label="{{../verb}}: {{row.name}}" {{#if row.soldOut}}disabled{{/if}}><span>{{../verb}}</span></button>
         </li>
       {{/each}}
@@ -106,12 +101,14 @@
           <p>{{detail.typeLabel}}</p>
         </div>
       </div>
+      {{#if (scs-eq design "omni")}}<div class="scsd-read"><div class="scsd-info">{{/if}}
       <dl class="scsd-stats">
-        <div><dt>{{detail.priceLabel}}</dt><dd>{{detail.price}} {{currencyLabel}}</dd></div>
+        <div><dt>{{detail.priceLabel}}</dt><dd>{{detail.price}}</dd></div>
         <div><dt>{{#if detail.isBuy}}{{localize "SCS.Item.InStock"}}{{else}}{{localize "SCS.Design.InPack"}}{{/if}}</dt><dd>{{detail.stock}}</dd></div>
         {{#each detail.stats as |s|}}<div><dt>{{s.label}}</dt><dd>{{s.value}}</dd></div>{{/each}}
       </dl>
       <div class="scsd-desc">{{#if detail.descriptionHTML}}{{{detail.descriptionHTML}}}{{else}}<p>{{localize "SCS.Item.NoDescription"}}</p>{{/if}}</div>
+      {{#if (scs-eq design "omni")}}</div><p class="scsd-cost">{{detail.priceLabel}}: <b>{{detail.price}}</b></p></div>{{/if}}
       <button type="button" class="scsd-big" data-action="addItem" data-item-id="{{detail.itemId}}" data-side="{{detail.side}}" {{#if detail.soldOut}}disabled{{/if}}>
         {{#if detail.soldOut}}{{localize "SCS.Design.AllInCart"}}{{else}}{{#if detail.isBuy}}{{localize "SCS.Design.BuyOne"}}{{else}}{{localize "SCS.Design.SellOne"}}{{/if}}{{/if}}
       </button>
@@ -126,18 +123,18 @@
     <ul class="scsd-lines">
       {{#if buying.length}}
         <li class="scsd-side">{{localize "SCS.Shop.Buying"}}</li>
-        {{#each buying as |line|}}{{> scsdLine line=line currencyLabel=../currencyLabel}}{{/each}}
+        {{#each buying as |line|}}{{> scsdLine line=line}}{{/each}}
       {{/if}}
       {{#if selling.length}}
         <li class="scsd-side sell">{{localize "SCS.Shop.Selling"}}</li>
-        {{#each selling as |line|}}{{> scsdLine line=line currencyLabel=../currencyLabel}}{{/each}}
+        {{#each selling as |line|}}{{> scsdLine line=line}}{{/each}}
       {{/if}}
       {{#if cartEmpty}}<li class="scsd-none">{{localize "SCS.Design.NoDeal"}}</li>{{/if}}
     </ul>
     <div class="scsd-total">
       <span>{{#if (scs-eq netDirection "receive")}}{{localize "SCS.Shop.TotalReceive"}}{{else}}{{#if (scs-eq netDirection "even")}}{{#unless cartEmpty}}{{localize "SCS.Shop.EvenTrade"}}{{else}}{{localize "SCS.Shop.TotalPay"}}{{/unless}}{{else}}{{localize "SCS.Shop.TotalPay"}}{{/if}}{{/if}}</span>
-      <b>{{netLabel}} <small>{{currencyLabel}}</small></b>
-      {{#if purse}}<span class="scsd-after{{#if purse.short}} short{{/if}}">{{#if purse.short}}{{localize "SCS.Design.ShortBy" amount=purse.leftLabel cur=currencyLabel}}{{else}}{{localize "SCS.Design.LeavesYou" amount=purse.leftLabel cur=currencyLabel}}{{/if}}</span>{{/if}}
+      <b style="--chars: {{netLabel.length}}">{{netLabel}}</b>
+      {{#if purse}}<span class="scsd-after{{#if purse.short}} short{{/if}}">{{#if purse.short}}{{localize "SCS.Design.ShortBy" amount=purse.leftLabel}}{{else}}{{localize "SCS.Design.LeavesYou" amount=purse.leftLabel}}{{/if}}</span>{{/if}}
       <button type="button" class="scsd-deal" data-action="checkout" {{#if cantDeal}}disabled{{/if}}>{{#if (scs-eq netDirection "receive")}}{{localize "SCS.Shop.CompleteSale"}}{{else}}{{localize "SCS.Shop.CompleteDeal"}}{{/if}}</button>
     </div>
   </section>

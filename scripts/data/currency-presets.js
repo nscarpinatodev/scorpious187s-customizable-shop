@@ -45,3 +45,15 @@ export const getWealth = currency.getWealth;
 
 /** Adjust wealth by `deltaBase` base units (negative = spend). Returns success. */
 export const adjustWealth = currency.adjustWealth;
+
+/** Rounding for bills, and prices written out in real coins ("16 gp 5 sp"). */
+export const { roundCoin, lineTotal, wholeCoins, formatPrice } = currency;
+
+/**
+ * Whether an actor has somewhere to keep this preset's coins. Writing coins to
+ * a field the game system doesn't have is silently dropped, not an error.
+ */
+export function hasPurse(preset, actor) {
+  return !!preset.adjustWealth || preset.denominations.some(d =>
+    foundry.utils.getProperty(actor, preset.path(d.key)) !== undefined);
+}

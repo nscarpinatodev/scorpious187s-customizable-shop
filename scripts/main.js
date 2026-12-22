@@ -89,11 +89,12 @@ Hooks.once('ready', async () => {
         if (game.user.isGM) break; // GM already has it open
         // The ownership grant that lets this client read the shop may still be
         // propagating; wait briefly for the actor (and its items) to sync.
-        let actor = game.actors.get(data.actorId);
+        // By UUID: a shop opened from an unlinked token is not the world actor.
+        let actor = fromUuidSync(data.actorUuid);
         let tries = 0;
         while ((!actor || !actor.testUserPermission(game.user, 'OBSERVER')) && tries++ < 20) {
           await new Promise(r => setTimeout(r, 150));
-          actor = game.actors.get(data.actorId);
+          actor = fromUuidSync(data.actorUuid);
         }
         if (actor) ShopApp.open(actor);
         break;
@@ -113,8 +114,6 @@ Hooks.once('ready', async () => {
         game.socket.emit(SOCKET_NAME, {
           type: SOCKET_TYPES.TXN_RESULT, requestId: data.requestId, userId: sender.id, result,
         });
-        // Refresh the GM's own view if this shop is open.
-        ShopApp.instances.get(data.payload?.merchantId)?.render();
         break;
       }
       case SOCKET_TYPES.TXN_RESULT: {
@@ -123,7 +122,7 @@ Hooks.once('ready', async () => {
         break;
       }
       case SOCKET_TYPES.SHOP_UPDATED: {
-        const app = ShopApp.instances.get(data.merchantId);
+        const app = ShopApp.instances.get(data.merchantUuid);
         if (!app?.rendered) break;
         // Render now, then again shortly after to catch the item-change
         // broadcast that may arrive just after this signal.

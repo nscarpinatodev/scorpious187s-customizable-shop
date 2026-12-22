@@ -44,6 +44,7 @@ export function registerSettings() {
     config: false,
     type: Object,
     default: { markup: DEFAULT_MARKUP, sellRate: DEFAULT_SELL_RATE },
+    onChange: () => Hooks.callAll('scs.systemConfigChanged'),
   });
 
   // ── Settings menu button ────────────────────────────────────────────────
