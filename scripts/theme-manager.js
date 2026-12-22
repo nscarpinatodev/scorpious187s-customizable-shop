@@ -1,6 +1,9 @@
 import { MODULE_ID, FLAGS } from './constants.js';
 import { ThemeManager as LibThemeManager } from './lib.js';
 
+/** Element → the variable names setOwnVars() put on it. */
+const ownVars = new WeakMap();
+
 /**
  * Thin delegate to the shared library's ThemeManager (scorpious187s-lib).
  *
@@ -32,6 +35,29 @@ export class ThemeManager {
     const actorTheme = actor?.getFlag?.(MODULE_ID, FLAGS.THEME);
     if (actorTheme) return actorTheme;
     return ThemeManager.activeThemeId();
+  }
+
+  /**
+   * The theme id a shop is really drawn in on this user's screen. The family
+   * theme gives way to the player's HUD device when they match it; a shop's own
+   * theme does not (the same rule the library uses to pick the colors).
+   */
+  static drawnThemeId(actor = null) {
+    const themeId = ThemeManager.resolveThemeId(actor);
+    return themeId === ThemeManager.activeThemeId() ? LibThemeManager.displayedThemeId() : themeId;
+  }
+
+  /**
+   * Set a theme's colors on one element, or clear them with a null id. The
+   * library puts the last theme applied on :root for every window; a HUD design
+   * has to keep its own colors when a shop in another theme opens beside it.
+   */
+  static setOwnVars(el, themeId) {
+    for (const name of ownVars.get(el) ?? []) el.style.removeProperty(name);
+    const vars = Object.entries(themeId ? LibThemeManager.composeVars(themeId) : {})
+      .map(([key, value]) => [key.replace('--s187-', '--scs-'), value]);
+    for (const [name, value] of vars) el.style.setProperty(name, value);
+    ownVars.set(el, vars.map(([name]) => name));
   }
 
   /** Apply the family theme (or an explicit id) globally. */
