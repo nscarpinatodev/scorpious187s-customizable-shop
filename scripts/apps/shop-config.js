@@ -3,8 +3,9 @@ import {
 } from '../constants.js';
 import { ThemeManager } from '../theme-manager.js';
 import { getThemeChoices } from '../data/theme-presets.js';
-import { getCurrencyPreset, getItemBaseValue, baseLabel } from '../data/currency-presets.js';
-import { ensurePlayersCanObserve, percentToMultiplier } from '../helpers.js';
+import { getSellerChoices } from '../data/seller-looks.js';
+import { getCurrencyPreset, getItemBaseValue, baseLabel, formatPrice } from '../data/currency-presets.js';
+import { ensurePlayersCanObserve, stopPlayersObserving, percentToMultiplier } from '../helpers.js';
 import { ShopApp } from './shop-app.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -33,7 +34,7 @@ export class ShopConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   };
 
   constructor(actor, options = {}) {
-    super({ id: `scs-shop-config-${actor.id}`, ...options });
+    super({ id: `scs-shop-config-${ShopApp.elementKey(actor)}`, ...options });
     this.actor = actor;
   }
 
@@ -56,7 +57,7 @@ export class ShopConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         id: i.id,
         name: i.name,
         img: i.img || DEFAULT_ITEM_IMG,
-        baseValue: Math.round(getItemBaseValue(preset, i) * 100) / 100,
+        baseValue: formatPrice(preset, getItemBaseValue(preset, i), { each: true }),
         infinite: !!i.getFlag(MODULE_ID, FLAGS.INFINITE),
         noSell: !!i.getFlag(MODULE_ID, FLAGS.NO_SELL),
         fixed: i.getFlag(MODULE_ID, FLAGS.PRICE_MODE) === 'fixed',
@@ -64,7 +65,7 @@ export class ShopConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
 
-    const themeChoices = { '': game.i18n.localize('SCS.Config.UseWorldTheme'), ...getThemeChoices() };
+    const themeChoices = { '': game.i18n.localize('SCS.Config.UseWorldTheme'), ...getSellerChoices(), ...getThemeChoices() };
 
     return {
       ...ctx,
@@ -83,7 +84,7 @@ export class ShopConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onRender(context, options) {
     super._onRender(context, options);
-    ThemeManager.applyToElement(this.element, ThemeManager.resolveThemeId(this.actor));
+    ThemeManager.dress(this.element, this.actor);
   }
 
   async _openThemeEditor() {
@@ -108,8 +109,11 @@ export class ShopConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
     // Marking an actor as a shop grants players read access (Observer) so they
     // can open it and see its inventory themselves, unless told not to.
-    if (isShop && data.grantAccess !== false) {
-      await ensurePlayersCanObserve(this.actor);
+    const { OBSERVER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
+    if (data.grantAccess !== false) {
+      if (isShop) await ensurePlayersCanObserve(this.actor);
+    } else if ((this.actor.ownership?.default ?? 0) >= OBSERVER) { // it was ticked until now
+      await stopPlayersObserving(this.actor);
     }
 
     // Per-item flags
@@ -117,7 +121,8 @@ export class ShopConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     for (const [id, cfg] of Object.entries(data.items ?? {})) {
       const item = this.actor.items.get(id);
       if (!item) continue;
-      const fixedOn = !!cfg.fixed;
+      // Ticked but left blank means no price was given, not that it is free.
+      const fixedOn = !!cfg.fixed && String(cfg.fixedPrice ?? '').trim() !== '';
       itemUpdates.push({
         _id: id,
         [`flags.${MODULE_ID}.${FLAGS.INFINITE}`]: !!cfg.infinite,

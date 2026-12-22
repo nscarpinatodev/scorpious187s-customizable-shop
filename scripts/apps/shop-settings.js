@@ -36,7 +36,6 @@ export class ShopSettingsApp extends HandlebarsApplicationMixin(ApplicationV2) {
       adjustMerchantCurrency: !!cfg?.adjustMerchantCurrency,
       layoutSide: cfg?.layoutSide === 'right' ? 'right' : 'left',
       theme: ThemeManager.activeThemeId(),
-      effectiveTheme: ThemeManager.resolveThemeId(),
       themeChoices: getThemeChoices(),
       themeLocked: ThemeManager.isControlledByQt(),
       markupPct: Math.round((defaults?.markup ?? DEFAULT_MARKUP) * 100),
@@ -47,7 +46,7 @@ export class ShopSettingsApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _onRender(context, options) {
     super._onRender(context, options);
     // Render this window in the effective (possibly QT-controlled) theme.
-    ThemeManager.applyToElement(this.element, context.effectiveTheme);
+    ThemeManager.dress(this.element);
   }
 
   async _openThemeEditor() {

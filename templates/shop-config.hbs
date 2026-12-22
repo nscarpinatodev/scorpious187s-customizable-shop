@@ -26,11 +26,12 @@
           <option value="{{id}}" {{#if (scs-eq id ../themeOverride)}}selected{{/if}}>{{label}}</option>
         {{/each}}
       </select>
+      <p class="scs-hint">{{localize "SCS.Config.ThemeOverrideHint"}}</p>
     </div>
     <div class="scs-field">
       <label>{{localize "SCS.Config.Markup"}}</label>
       <div class="scs-input-suffix">
-        <input type="number" name="markup" value="{{markupPct}}" step="5" min="0">
+        <input type="number" name="markup" value="{{markupPct}}" step="1" min="0">
         <span>% {{localize "SCS.Config.BaseValue"}}</span>
       </div>
       <p class="scs-hint">{{localize "SCS.Config.MarkupHint"}}</p>
@@ -38,7 +39,7 @@
     <div class="scs-field">
       <label>{{localize "SCS.Config.SellRate"}}</label>
       <div class="scs-input-suffix">
-        <input type="number" name="sellRate" value="{{sellRatePct}}" step="5" min="0">
+        <input type="number" name="sellRate" value="{{sellRatePct}}" step="1" min="0">
         <span>% {{localize "SCS.Config.BaseValue"}}</span>
       </div>
       <p class="scs-hint">{{localize "SCS.Config.SellRateHint"}}</p>
@@ -57,7 +58,7 @@
             <th>{{localize "SCS.Shop.Item"}}</th>
             <th class="num">{{localize "SCS.Config.BaseValue"}}</th>
             <th class="ctr">{{localize "SCS.Config.Infinite"}}</th>
-            <th class="ctr">{{localize "SCS.Config.FixedPrice"}}</th>
+            <th class="ctr">{{localize "SCS.Config.FixedPrice"}} ({{currencyLabel}})</th>
             <th class="ctr">{{localize "SCS.Config.Hide"}}</th>
           </tr>
         </thead>
@@ -67,7 +68,7 @@
               <td>
                 <span class="scs-item-name"><img class="scs-item-icon" src="{{it.img}}" alt="">{{it.name}}</span>
               </td>
-              <td class="num">{{it.baseValue}} {{../currencyLabel}}</td>
+              <td class="num">{{it.baseValue}}</td>
               <td class="ctr"><input type="checkbox" name="items.{{it.id}}.infinite" {{checked it.infinite}}></td>
               <td class="ctr scs-fixed-cell">
                 <input type="checkbox" name="items.{{it.id}}.fixed" {{checked it.fixed}}>

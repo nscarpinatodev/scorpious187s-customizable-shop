@@ -5,22 +5,68 @@
  * (templates/shop-hud.hbs, styles/hud-designs.css). It comes with its color
  * scheme: a shop drawn in one of `themes` uses the design, and any other theme
  * keeps the standard window. That covers all three ways a scheme is chosen: the
- * HUD device a player wears, the family theme, and one shop's own theme.
+ * HUD device a player wears, the family theme, and one shop's own theme. The
+ * looks for a kind of seller (seller-looks.js) are designs too.
  *
- * To add a design, add a row here, its frame or backdrop in the template if it
- * has one, and a `.scsd-<id>` block in the stylesheet.
+ * `layout` is where the parts go (`.scsd-<layout>`), and is shared by designs
+ * that differ only in materials. `items` is how the goods are shown, where that
+ * isn't a plain list (`.scsd-items-<items>`).
+ *
+ * To add a design, add a row here, its drawings in hud-art.js if it has any, and
+ * a `.scsd-<id>` block in the stylesheet.
  */
+const design = (layout, items = '', themes = null) => ({ layout, items, themes, width: 1080, height: 740 });
+/** A design whose HUD look has a dark side, drawn in its own colors. */
+const lightAndDark = id => [`hud-${id}`, `hud-${id}-dark`];
+
 export const HUD_DESIGNS = Object.freeze({
-  omni:    { themes: ['hud-omni'], width: 1080, height: 740 },
-  journal: { themes: ['hud-journal', 'hud-journal-dark'], width: 1080, height: 740 },
-  gdi:     { themes: ['hud-gdi'], width: 1080, height: 740 },
+  // Sci-fi
+  omni:          design('store'),
+  wrist:         design('case'),
+  gdi:           design('console'),
+  nod:           design('console'),
+  tron:          design('disc'),
+  holoprojector: design('air'),
+  datapad:       design('case', 'type'),
+  gauntlet:      design('air', 'tiles'),
+  comm:          design('air', 'hex'),
+  crystal:       design('glass', 'tiles'),
+  retro:         design('case', 'type'),
+  cyberdeck:     design('disc'),
+  lonestar:      design('air', 'type'),
+  // Action
+  highrise:      design('tower'),
+  // Magician
+  vambrace:      design('glass'),
+  reliquary:     design('glass'),
+  runeforge:     design('glass'),
+  witchfire:     design('glass', 'tiles'),
+  orb:           design('glass'),
+  astrolabe:     design('glass'),
+  cards:         design('spread', 'cards'),
+  lantern:       design('air', 'tiles'),
+  // Adventurer
+  journal:       design('book', '', lightAndDark('journal')),
+  grove:         design('book', '', lightAndDark('grove')),
+  chart:         design('book', '', lightAndDark('chart')),
+  logbook:       design('book', '', lightAndDark('logbook')),
+  // Warrior
+  shield:        design('shield'),
+  banner:        design('banner', 'pair'),
+  // Sellers in their own shop
+  smith:         design('front', '', ['seller-smith']),
+  mage:          design('front', '', ['seller-mage']),
+  alchemist:     design('front', '', ['seller-alchemist']),
+  innkeeper:     design('front', '', ['seller-innkeeper']),
+  fence:         design('front', '', ['seller-fence']),
+  arms:          design('front', '', ['seller-arms']),
 });
 
 /** The standard shop window. */
 export const STANDARD_SIZE = Object.freeze({ width: 980, height: 640 });
 
 const BY_THEME = new Map(
-  Object.entries(HUD_DESIGNS).flatMap(([id, d]) => d.themes.map(theme => [theme, id])),
+  Object.entries(HUD_DESIGNS).flatMap(([id, d]) => (d.themes ?? [`hud-${id}`]).map(theme => [theme, id])),
 );
 
 /** The design drawn for a theme id, or null for the standard window. */
@@ -35,6 +81,15 @@ export function designSize(design) {
     width: Math.min(width, Math.max(600, window.innerWidth - 20)),
     height: Math.min(height, Math.max(400, window.innerHeight - 20)),
   };
+}
+
+/** The least room the parts of a design need (the smallest size of `.scsd`). */
+const LEAST = Object.freeze({ width: 900, height: 680 });
+
+/** How much smaller to draw a design so that all of it fits the given room; 1 when it does. */
+export function fitZoom(width, height) {
+  // Rounded down, so that it never comes out a pixel too large.
+  return Math.min(1, Math.floor(Math.min(width / LEAST.width, height / LEAST.height) * 1000) / 1000);
 }
 
 const RARITY_TIERS = {

@@ -8,7 +8,7 @@
       <span class="scs-pill">NPC</span>
     </header>
     <div class="scs-panel-body scs-avatar-body">
-      <div class="scs-avatar-img" style="background-image:url('{{merchant.img}}')"></div>
+      <div class="scs-avatar-img" style='background-image:url("{{merchant.img}}")'></div>
       <div class="scs-merchant-name">{{merchant.name}}</div>
       {{#if merchant.subtitle}}<div class="scs-merchant-sub">{{merchant.subtitle}}</div>{{/if}}
     </div>
@@ -80,7 +80,7 @@
             <div class="scs-detail-meta">
               <div class="scs-detail-name">{{detail.name}}</div>
               <div class="scs-detail-price">
-                {{detail.priceLabel}}: <b>{{detail.price}} {{currencyLabel}}</b>
+                {{detail.priceLabel}}: <b>{{detail.price}}</b>
               </div>
               <div class="scs-detail-stock">{{localize "SCS.Item.InStock"}}: {{detail.stock}}</div>
               <button type="button" class="scs-add-btn scs-detail-add"
@@ -136,7 +136,7 @@
                     <td class="num">
                       {{#if row.infinite}}<span class="scs-infinite">&infin;</span>{{else}}{{row.qty}}{{/if}}
                     </td>
-                    <td class="num">{{row.unit}} {{../currencyLabel}}</td>
+                    <td class="num">{{row.unitLabel}}</td>
                     <td class="num">
                       <button type="button" class="scs-add-btn" data-action="addItem"
                               data-item-id="{{row.id}}" data-side="{{#if ../isBuy}}buy{{else}}sell{{/if}}">
@@ -184,7 +184,7 @@
                       <span class="scs-qty">{{line.qty}}</span>
                       <button type="button" data-action="incLine" data-key="{{line.key}}">+</button>
                     </span>
-                    <span class="scs-cart-line-total">{{line.lineTotalLabel}} {{../currencyLabel}}</span>
+                    <span class="scs-cart-line-total">{{line.lineTotalLabel}}</span>
                     <a class="scs-remove" data-action="removeLine" data-key="{{line.key}}"><i class="fas fa-times"></i></a>
                   </div>
                 {{/each}}
@@ -202,7 +202,7 @@
                       <span class="scs-qty">{{line.qty}}</span>
                       <button type="button" data-action="incLine" data-key="{{line.key}}">+</button>
                     </span>
-                    <span class="scs-cart-line-total">{{line.lineTotalLabel}} {{../currencyLabel}}</span>
+                    <span class="scs-cart-line-total">{{line.lineTotalLabel}}</span>
                     <a class="scs-remove" data-action="removeLine" data-key="{{line.key}}"><i class="fas fa-times"></i></a>
                   </div>
                 {{/each}}
@@ -213,11 +213,11 @@
 
         <div class="scs-cart-footer">
           <div class="scs-totals">
-            {{#if buying.length}}<div class="scs-subtotal buy">{{localize "SCS.Shop.Buying"}}: <b>{{buyTotalLabel}} {{currencyLabel}}</b></div>{{/if}}
-            {{#if selling.length}}<div class="scs-subtotal sell">{{localize "SCS.Shop.Selling"}}: <b>{{sellTotalLabel}} {{currencyLabel}}</b></div>{{/if}}
+            {{#if buying.length}}<div class="scs-subtotal buy">{{localize "SCS.Shop.Buying"}}: <b>{{buyTotalLabel}}</b></div>{{/if}}
+            {{#if selling.length}}<div class="scs-subtotal sell">{{localize "SCS.Shop.Selling"}}: <b>{{sellTotalLabel}}</b></div>{{/if}}
             <div class="scs-net scs-net-{{netDirection}}">
-              {{#if (scs-eq netDirection "pay")}}{{localize "SCS.Shop.TotalPay"}}: <span>{{netLabel}} {{currencyLabel}}</span>{{/if}}
-              {{#if (scs-eq netDirection "receive")}}{{localize "SCS.Shop.TotalReceive"}}: <span>{{netLabel}} {{currencyLabel}}</span>{{/if}}
+              {{#if (scs-eq netDirection "pay")}}{{localize "SCS.Shop.TotalPay"}}: <span>{{netLabel}}</span>{{/if}}
+              {{#if (scs-eq netDirection "receive")}}{{localize "SCS.Shop.TotalReceive"}}: <span>{{netLabel}}</span>{{/if}}
               {{#if (scs-eq netDirection "even")}}{{localize "SCS.Shop.EvenTrade"}}{{/if}}
             </div>
           </div>

@@ -1,5 +1,6 @@
 import { MODULE_ID, FLAGS } from './constants.js';
 import { ThemeManager as LibThemeManager } from './lib.js';
+import { SELLER_LOOKS } from './data/seller-looks.js';
 
 /** Element → the variable names setOwnVars() put on it. */
 const ownVars = new WeakMap();
@@ -27,24 +28,18 @@ export class ThemeManager {
     return LibThemeManager.activeThemeId();
   }
 
-  /**
-   * Resolve the theme id to apply for a shop window: a per-actor override
-   * flag wins, then the family theme.
-   */
-  static resolveThemeId(actor = null) {
-    const actorTheme = actor?.getFlag?.(MODULE_ID, FLAGS.THEME);
-    if (actorTheme) return actorTheme;
-    return ThemeManager.activeThemeId();
+  /** The theme picked for this one shop, or null when it follows the family. */
+  static ownThemeId(actor = null) {
+    return actor?.getFlag?.(MODULE_ID, FLAGS.THEME) || null;
   }
 
   /**
-   * The theme id a shop is really drawn in on this user's screen. The family
-   * theme gives way to the player's HUD device when they match it; a shop's own
-   * theme does not (the same rule the library uses to pick the colors).
+   * The theme id a shop is really drawn in on this user's screen. A shop's own
+   * theme always stays, even if it happens to be the family theme too. The family
+   * theme gives way to the player's HUD device when they match it.
    */
   static drawnThemeId(actor = null) {
-    const themeId = ThemeManager.resolveThemeId(actor);
-    return themeId === ThemeManager.activeThemeId() ? LibThemeManager.displayedThemeId() : themeId;
+    return ThemeManager.ownThemeId(actor) ?? LibThemeManager.displayedThemeId();
   }
 
   /**
@@ -54,7 +49,7 @@ export class ThemeManager {
    */
   static setOwnVars(el, themeId) {
     for (const name of ownVars.get(el) ?? []) el.style.removeProperty(name);
-    const vars = Object.entries(themeId ? LibThemeManager.composeVars(themeId) : {})
+    const vars = Object.entries(themeId ? SELLER_LOOKS[themeId] ?? LibThemeManager.composeVars(themeId) : {})
       .map(([key, value]) => [key.replace('--s187-', '--scs-'), value]);
     for (const [name, value] of vars) el.style.setProperty(name, value);
     ownVars.set(el, vars.map(([name]) => name));
@@ -65,9 +60,15 @@ export class ThemeManager {
     return LibThemeManager.apply(themeId);
   }
 
-  /** Apply the theme to a single application element. */
-  static applyToElement(el, themeId) {
-    LibThemeManager.applyToElement(el, MODULE_ID, themeId);
+  /**
+   * Dress a window in the family theme, or in the shop's own if it has one. Its
+   * own colors go on the window alone: the library would put them on :root, and
+   * so on every other window of the family.
+   * @param {boolean} [fixed]  Keep the family theme's colors on the window as well.
+   */
+  static dress(el, actor = null, fixed = false) {
+    LibThemeManager.applyToElement(el, MODULE_ID);
+    ThemeManager.setOwnVars(el, fixed || ThemeManager.ownThemeId(actor) ? ThemeManager.drawnThemeId(actor) : null);
   }
 
   /** Live-preview an arbitrary canonical var map (theme editor). */

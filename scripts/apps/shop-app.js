@@ -4,15 +4,20 @@ import {
 } from '../constants.js';
 import { ThemeManager } from '../theme-manager.js';
 import {
-  getCurrencyPreset, getItemBaseValue, getWealth, adjustWealth, baseLabel,
+  getCurrencyPreset, getItemBaseValue, getWealth, adjustWealth, wholeCoins, hasPurse,
+  roundCoin, lineTotal, formatPrice,
 } from '../data/currency-presets.js';
 import {
   primaryGM, isPrimaryGM, itemTypeLabel, itemRarity, rawItemDescription, enrichItemDescription, extractItemStats,
 } from '../lib.js';
 import {
-  getActiveBuyerActor, formatPrice, roundCoin, ensurePlayersCanObserve, canReadInventory,
+  getActiveBuyerActor, ensurePlayersCanObserve, canReadInventory,
 } from '../helpers.js';
-import { designForTheme, designSize, rarityTier, buildTabs } from '../data/hud-designs.js';
+import { HUD_DESIGNS, designForTheme, designSize, fitZoom, rarityTier, buildTabs } from '../data/hud-designs.js';
+import { designArt } from '../data/hud-art.js';
+import { sellerArt } from '../data/seller-art.js';
+import { canTurn, copyBook, turnPage } from '../page-turn.js';
+import { standBehindCounter } from '../shopkeeper.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -27,11 +32,23 @@ const NON_PHYSICAL = new Set([
   // fallout 2d20
   'skill', 'perk', 'addiction', 'disease', 'special_ability', 'origin',
   'object_or_structure', 'leveling',
+  // more of dnd5e / pf2e / D35E
+  'renown', 'facility', 'melee', 'affliction', 'full-attack', 'alignment', 'damage-type',
+  // outgunned
+  'role', 'trope', 'age', 'experience', 'superpower', 'specialAction', 'weaponfeat', 'enemyFeat', 'shot',
+  // wfrp4e coins
+  'money',
 ]);
+
+/** How long the GM's client may take to start on a player's deal (ms). */
+const REQUEST_LIFE = 10000;
+/** How long the player's client waits for the answer. Longer, so a deal that has
+ *  been reported as timed out can't still go through afterwards. */
+const REPLY_WAIT = 20000;
 
 export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
-  /** Open shop windows keyed by actor id (one per merchant). */
+  /** Open shop windows keyed by actor UUID: tokens of one actor are separate shops. */
   static instances = new Map();
 
   /** Pending player-initiated transactions awaiting a GM result, by requestId. */
@@ -75,7 +92,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static PARTS = {
     shop: {
       template: `modules/${MODULE_ID}/templates/shop.hbs`,
-      scrollable: ['.scs-inventory-body', '.scs-cart-rows', '.scsd-items', '.scsd-lines'],
+      scrollable: ['.scs-inventory-body', '.scs-cart-rows', '.scsd-items', '.scsd-lines', '.scsd-info'],
     },
   };
 
@@ -87,7 +104,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // options so ApplicationV2 uses it for the element id (a get id() override
     // would not change the internally-stored id).
     const design = designForTheme(ThemeManager.drawnThemeId(actor));
-    super({ id: `scs-shop-${actor.id}`, position: designSize(design), ...options });
+    super({ id: `scs-shop-${ShopApp.elementKey(actor)}`, position: designSize(design), ...options });
     this.actor = actor;
     this._mode = SHOP_MODE.BUY;
     /** @type {Map<string, object>} key `${side}::${itemId}` → cart line */
@@ -106,15 +123,22 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return name;
   }
 
+  /** An actor's UUID in a form that can be part of an element id. */
+  static elementKey(actor) {
+    return actor.uuid.replace(/^Actor\./, '').replaceAll('.', '-');
+  }
+
   /** Open (or focus) the shop window for an actor. */
   static open(actor) {
-    const existing = ShopApp.instances.get(actor.id);
-    if (existing?.rendered) {
-      existing.bringToFront();
+    const existing = ShopApp.instances.get(actor.uuid);
+    if (existing) {
+      // Not rendered yet means it is still opening, e.g. on a double click.
+      if (existing.rendered) existing.bringToFront();
+      else existing.render(true);
       return existing;
     }
     const app = new ShopApp(actor);
-    ShopApp.instances.set(actor.id, app);
+    ShopApp.instances.set(actor.uuid, app);
     app.render(true);
     return app;
   }
@@ -165,12 +189,18 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return getItemBaseValue(preset, item);
   }
 
-  static buyUnitOf(merchant, preset, item)  { return roundCoin(ShopApp.baseValueOf(preset, item) * ShopApp.markupOf(merchant)); }
-  static sellUnitOf(merchant, preset, item) { return roundCoin(ShopApp.baseValueOf(preset, item) * ShopApp.sellRateOf(merchant)); }
+  // Not rounded: goods priced by the dozen can be worth less than a copper each.
+  static buyUnitOf(merchant, preset, item)  { return ShopApp.baseValueOf(preset, item) * ShopApp.markupOf(merchant); }
+  static sellUnitOf(merchant, preset, item) { return ShopApp.baseValueOf(preset, item) * ShopApp.sellRateOf(merchant); }
 
   _baseValue(item) { return ShopApp.baseValueOf(this._preset, item); }
   _buyUnit(item)   { return ShopApp.buyUnitOf(this.actor, this._preset, item); }
   _sellUnit(item)  { return ShopApp.sellUnitOf(this.actor, this._preset, item); }
+
+  /** The price of one, or of a batch where one is worth less than a coin. */
+  _unitLabel(unit, side) {
+    return formatPrice(this._preset, unit, { selling: side === SHOP_MODE.SELL, each: true });
+  }
 
   // ── Item collection ────────────────────────────────────────────────────
 
@@ -184,7 +214,19 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (NON_PHYSICAL.has(item.type)) return false;
     // PF2e / SF2e store coins (gp, credits, UPB…) as inventory items — never sell those.
     if (foundry.utils.getProperty(item, 'system.stackGroup') === 'coins') return false;
+    if (item.isCurrency === true) return false; // credsticks and UPB too
     return true;
+  }
+
+  /** Whether an item's real nature is still unknown (dnd5e, pf2e / sf2e). */
+  static _isUnidentified(item) {
+    return foundry.utils.getProperty(item, 'system.identified') === false
+      || foundry.utils.getProperty(item, 'system.identification.status') === 'unidentified';
+  }
+
+  /** Whether this user must not be shown what an item really is. */
+  static _isSecret(item) {
+    return !game.user.isGM && ShopApp._isUnidentified(item);
   }
 
   /**
@@ -216,6 +258,8 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** Mark plain item data as carried rather than equipped (same shapes as above). */
   static _unequipData(data) {
+    // dnd5e: the new owner has not attuned to it.
+    if (data.system?.attuned === true) data.system.attuned = false;
     const eq = foundry.utils.getProperty(data, 'system.equipped');
     if (eq === true) foundry.utils.setProperty(data, 'system.equipped', false);
     else if (eq && typeof eq === 'object') {
@@ -284,9 +328,8 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       return {
         ...row,
         type: itemTypeLabel(item),
-        tier: rarityTier(itemRarity(item)),
+        tier: rarityTier(ShopApp._isSecret(item) ? '' : itemRarity(item)),
         equipped: !base.isBuy && ShopApp._isEquipped(item),
-        unitLabel: formatPrice(row.unit),
         inCart,
         soldOut: !row.infinite && inCart >= row.qty,
       };
@@ -304,22 +347,31 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (detail) {
       const row = rows.find(r => r.id === detail.itemId && detail.side === this._mode);
       const item = (detail.isBuy ? this.actor : buyer).items.get(detail.itemId);
-      Object.assign(detail, { tier: rarityTier(itemRarity(item)), soldOut: !!row?.soldOut });
+      Object.assign(detail, { tier: rarityTier(ShopApp._isSecret(item) ? '' : itemRarity(item)), soldOut: !!row?.soldOut });
       if (row) row.selected = true;
     }
+
+    const { layout, items } = HUD_DESIGNS[design];
+    // The tower's elevator rides from the last floor chosen to this one.
+    const at = tabs.findIndex(tab => tab.active);
+    const car = { at, from: this._floor ?? at, floors: tabs.length };
+    this._floor = at;
 
     const wealth = buyer ? getWealth(this._preset, buyer) : NaN;
     const left = roundCoin(wealth - base.net);
     const purse = !Number.isFinite(wealth) ? null : {
-      label: formatPrice(wealth),
-      leftLabel: formatPrice(Math.abs(left)),
+      label: formatPrice(this._preset, wealth, { selling: true }),
+      leftLabel: formatPrice(this._preset, left, { selling: left > 0 }),
       short: left < 0,
     };
 
     return {
-      design, tabs, rows: shown, detail, purse,
+      design, layout, items, tabs, rows: shown, detail, purse,
       dark: themeId.endsWith('-dark'),
       query: this._query,
+      art: designArt(design, this.id),
+      scene: sellerArt(design, { inStock: game.i18n.localize('SCS.Item.InStock') }),
+      car,
       cantDeal: base.cartEmpty || !!purse?.short,
       verb: game.i18n.localize(base.isBuy ? 'SCS.Shop.Buy' : 'SCS.Shop.Sell'),
     };
@@ -328,13 +380,46 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
   /** Dress the window for its design, or undress it for the standard one. */
   _applyDesign(design) {
     const el = this.element;
-    if (design) el.dataset.scsDesign = design;
-    else delete el.dataset.scsDesign;
-    ThemeManager.setOwnVars(el, design ? ThemeManager.drawnThemeId(this.actor) : null);
+    if (design) Object.assign(el.dataset, { scsDesign: design, scsLayout: HUD_DESIGNS[design].layout });
+    else { delete el.dataset.scsDesign; delete el.dataset.scsLayout; }
+    ThemeManager.dress(el, this.actor, !!design);
+
+    if (design && HUD_DESIGNS[design].layout === 'front') standBehindCounter(el.querySelector('.scsd-pic'));
 
     const search = el.querySelector('.scsd-search');
     search?.addEventListener('input', () => { this._query = search.value; this._filterRows(); });
     this._filterRows();
+
+    // Goods dealt in one long row: let an ordinary mouse wheel move along it.
+    const dealt = el.querySelector('.scsd-spread .scsd-items');
+    dealt?.addEventListener('wheel', event => {
+      if (event.deltaX || event.ctrlKey || dealt.scrollWidth <= dealt.clientWidth) return;
+      event.preventDefault();
+      dealt.scrollLeft += event.deltaY;
+    }, { passive: false });
+
+    const turn = this._turning;
+    this._turning = null;
+    if (turn && turn.design === design) turnPage(el.querySelector('.scsd'), turn.was, turn.dir);
+  }
+
+  /**
+   * Give the window the size of the design it is now drawn in, however that design
+   * came about, unless the user has resized the window.
+   */
+  _followSize(design) {
+    const { width, height } = this.position;
+    const untouched = !this._sized || (width === this._sized.width && height === this._sized.height);
+    if (untouched && this._sized && design !== this._sized.design) this.setPosition(designSize(design));
+    if (untouched) this._sized = { design, width: this.position.width, height: this.position.height };
+  }
+
+  /** Draw a design smaller where the window has less room than it needs, so it never scrolls. */
+  _fitDesign() {
+    const content = this.element?.querySelector(':scope > .window-content');
+    if (!content?.clientWidth || !content.clientHeight) return;
+    const zoom = this._design ? fitZoom(content.clientWidth, content.clientHeight) : 1;
+    content.style.setProperty('--scsd-zoom', zoom);
   }
 
   /** Hide the stock rows that don't match the search box. */
@@ -355,20 +440,28 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (!this.rendered) return;
     const themeId = ThemeManager.drawnThemeId(this.actor);
     const design = designForTheme(themeId);
-    if (!design && !this._design) return;
     if (themeId === this._drawnTheme) {
-      ThemeManager.setOwnVars(this.element, themeId);
+      if (design || ThemeManager.ownThemeId(this.actor)) ThemeManager.setOwnVars(this.element, themeId);
       return;
     }
-    // Follow the new design's size, unless the user has resized the window.
-    const old = designSize(this._design);
-    if (design !== this._design && this.position.width === old.width && this.position.height === old.height) {
-      this.setPosition(designSize(design));
-    }
+    if (!design && !this._design) { this._drawnTheme = themeId; return; }
     this.render();
   }
 
+  /**
+   * In a design drawn as a book, remember the pages as they are now, so the next
+   * render turns from them to the new ones. `dir` is 1 for on, -1 for back.
+   */
+  _turnPages(dir) {
+    const book = this._design && HUD_DESIGNS[this._design].layout === 'book'
+      && this.element?.querySelector('.scsd');
+    if (book && dir && canTurn()) this._turning = { design: this._design, dir: Math.sign(dir), was: copyBook(book) };
+  }
+
   _setCategory(category) {
+    const tabs = [...this.element.querySelectorAll('.scsd-tabs button')];
+    this._turnPages(tabs.findIndex(tab => tab.dataset.category === (category ?? ''))
+      - tabs.findIndex(tab => tab.classList.contains('on')));
     this._category = category ?? '';
     this._detail = null;
     this.render();
@@ -381,7 +474,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const isGM = game.user.isGM;
     const buyer = getActiveBuyerActor(this.actor);
     const preset = this._preset;
-    const themeId = ThemeManager.resolveThemeId(this.actor);
+    const themeId = ThemeManager.drawnThemeId(this.actor);
     const layoutSide = game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG)?.layoutSide === 'right'
       ? 'right' : 'left';
 
@@ -390,20 +483,21 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       : this._buyerStock(buyer);
 
     // Build cart sections from the unified cart.
+    this._syncCart(buyer);
     const buying = [];
     const selling = [];
     let buyTotal = 0;
     let sellTotal = 0;
     for (const line of this._cart.values()) {
-      const lineTotal = roundCoin(line.unit * line.qty);
-      const row = { ...line, lineTotal, lineTotalLabel: formatPrice(lineTotal) };
-      if (line.side === SHOP_MODE.BUY) { buying.push(row); buyTotal += lineTotal; }
-      else { selling.push(row); sellTotal += lineTotal; }
+      const total = lineTotal(line.unit, line.qty);
+      const row = { ...line, lineTotal: total, lineTotalLabel: formatPrice(preset, total, { selling: line.side === SHOP_MODE.SELL }) };
+      if (line.side === SHOP_MODE.BUY) { buying.push(row); buyTotal += total; }
+      else { selling.push(row); sellTotal += total; }
     }
     buying.sort((a, b) => a.name.localeCompare(b.name));
     selling.sort((a, b) => a.name.localeCompare(b.name));
 
-    const net = roundCoin(buyTotal - sellTotal);
+    const net = wholeCoins(preset, buyTotal - sellTotal);
 
     const detail = await this._buildDetail(buyer);
 
@@ -423,24 +517,23 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       },
       buyer: buyer ? { name: buyer.name, id: buyer.id } : null,
       hasBuyer: !!buyer,
-      currencyLabel: baseLabel(preset),
       markupPct: Math.round(this._markup * 100),
       sellPct: Math.round(this._sellRate * 100),
-      inventory,
+      inventory: inventory.map(row => ({ ...row, unitLabel: this._unitLabel(row.unit, this._mode) })),
       inventoryTitle: this._mode === SHOP_MODE.BUY
         ? game.i18n.localize('SCS.Shop.ForSale')
         : game.i18n.format('SCS.Shop.SellingFrom', { name: buyer?.name ?? '—' }),
       buying,
       selling,
       buyTotal, sellTotal, net,
-      buyTotalLabel: formatPrice(buyTotal),
-      sellTotalLabel: formatPrice(sellTotal),
-      netLabel: formatPrice(Math.abs(net)),
+      buyTotalLabel: formatPrice(preset, buyTotal),
+      sellTotalLabel: formatPrice(preset, sellTotal, { selling: true }),
+      netLabel: formatPrice(preset, net),
       netDirection: net > 0 ? 'pay' : (net < 0 ? 'receive' : 'even'),
       cartEmpty: this._cart.size === 0,
     };
 
-    this._drawnTheme = ThemeManager.drawnThemeId(this.actor);
+    this._drawnTheme = themeId;
     this._design = designForTheme(this._drawnTheme);
     if (this._design) {
       Object.assign(context, await this._designContext(this._design, this._drawnTheme, context, buyer));
@@ -450,13 +543,15 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onRender(context, options) {
     super._onRender(context, options);
-    ThemeManager.applyToElement(this.element, context.themeId);
     this._applyDesign(context.design ?? null);
+    this._followSize(context.design ?? null);
+    this._fitDesign();
     if (!this._hooked) {
       this._themeObserver = new MutationObserver(() => this._onThemeStamped());
       this._themeObserver.observe(this.element, { attributes: true, attributeFilter: ['data-scs-theme'] });
-      const reapplyTheme = () =>
-        ThemeManager.applyToElement(this.element, ThemeManager.resolveThemeId(this.actor));
+      this._sizeObserver = new ResizeObserver(() => this._fitDesign());
+      this._sizeObserver.observe(this.element.querySelector(':scope > .window-content'));
+      const reapplyTheme = () => ThemeManager.dress(this.element, this.actor, !!this._design);
       this._hookTheme = Hooks.on('scs.themeChanged', reapplyTheme);
       // Follow Quest Tracker too — when QT is active it controls the theme.
       this._hookThemeQt = Hooks.on('sqt.themeChanged', reapplyTheme);
@@ -474,6 +569,11 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }, 50));
       this._hooked = true;
     }
+  }
+
+  _onPosition(position) {
+    super._onPosition(position);
+    this._fitDesign();
   }
 
   _maybeRefresh(item) {
@@ -495,14 +595,44 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     Hooks.off('scs.systemConfigChanged', this._hookCfg);
     Hooks.off('controlToken', this._hookToken);
     this._themeObserver?.disconnect();
+    this._sizeObserver?.disconnect();
+    this._sized = null;
     this._hooked = false;
-    ShopApp.instances.delete(this.actor.id);
+    ShopApp.instances.delete(this.actor.uuid);
   }
 
   // ── Cart operations ────────────────────────────────────────────────────
 
+  /**
+   * Bring the cart up to date with the goods behind it: prices and stock can
+   * change while something sits in it, and the deal is always made at today's
+   * price. Lines that can no longer be part of a deal are dropped.
+   */
+  _syncCart(buyer) {
+    if (this._checkingOut) return; // the goods are changing hands right now
+    for (const [key, line] of this._cart) {
+      const buying = line.side === SHOP_MODE.BUY;
+      if (!buying) {
+        if (!buyer) continue; // nobody selected for the moment
+        // Someone else is trading now, and these goods aren't theirs.
+        if (line.sourceUuid !== buyer.uuid) { this._cart.delete(key); continue; }
+      }
+      const item = (buying ? this.actor : buyer).items.get(line.itemId);
+      if (!item) {
+        this._cart.delete(key);
+        ui.notifications.warn(game.i18n.format(buying ? 'SCS.Warn.GoneStock' : 'SCS.Warn.SellGone', { name: line.name }));
+        continue;
+      }
+      line.unit = buying ? this._buyUnit(item) : this._sellUnit(item);
+      line.unitLabel = this._unitLabel(line.unit, line.side);
+      line.infinite = buying && !!item.getFlag(MODULE_ID, FLAGS.INFINITE);
+      line.maxQty = line.infinite ? null : ShopApp._quantity(item);
+    }
+  }
+
   _setMode(mode) {
     if (mode !== SHOP_MODE.BUY && mode !== SHOP_MODE.SELL) return;
+    if (mode !== this._mode) this._turnPages(mode === SHOP_MODE.SELL ? 1 : -1);
     this._mode = mode;
     this._detail = null; // a detail may not exist on the other side
     this._category = '';
@@ -531,11 +661,11 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
     this._cart.set(key, {
       key, side, itemId,
-      sourceActorId: sourceActor.id,
+      sourceUuid: sourceActor.uuid,
       name: item.name,
       img: item.img || DEFAULT_ITEM_IMG,
       unit,
-      unitLabel: formatPrice(unit),
+      unitLabel: this._unitLabel(unit, side),
       qty: nextQty,
       infinite,
       maxQty: infinite ? null : maxQty,
@@ -591,6 +721,10 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
     const infinite = side === SHOP_MODE.BUY && !!item.getFlag(MODULE_ID, FLAGS.INFINITE);
     const unit = side === SHOP_MODE.BUY ? this._buyUnit(item) : this._sellUnit(item);
+    const secret = ShopApp._isSecret(item);
+    const description = secret && item.system?.unidentified
+      ? item.system.unidentified.description
+      : rawItemDescription(item);
 
     return {
       side,
@@ -602,19 +736,30 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       priceLabel: side === SHOP_MODE.BUY
         ? game.i18n.localize('SCS.Item.BuyPrice')
         : game.i18n.localize('SCS.Item.SellPrice'),
-      price: formatPrice(unit),
+      price: this._unitLabel(unit, side),
       infinite,
       stock: infinite ? game.i18n.localize('SCS.Item.Unlimited') : ShopApp._quantity(item),
       // System-aware stat block and description, from the shared library.
-      stats: extractItemStats(item),
-      descriptionHTML: await enrichItemDescription(rawItemDescription(item), item),
+      stats: secret ? [] : extractItemStats(item),
+      descriptionHTML: await enrichItemDescription(description, item),
     };
   }
 
   // ── Checkout ───────────────────────────────────────────────────────────
 
   async _checkout() {
-    if (this._cart.size === 0) return;
+    // A second click while the first is being handled would make the deal twice.
+    if (this._cart.size === 0 || this._checkingOut) return;
+    this._checkingOut = true;
+    try {
+      await this._makeDeal();
+    } finally {
+      this._checkingOut = false;
+      this.render();
+    }
+  }
+
+  async _makeDeal() {
     const buyer = getActiveBuyerActor(this.actor);
     if (!buyer) {
       ui.notifications.warn(game.i18n.localize('SCS.Warn.NoBuyer'));
@@ -645,7 +790,6 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
     ui.notifications.info(`${game.i18n.localize('SCS.Notify.Done')} — ${ShopApp._summaryText(result)}`);
     this._cart.clear();
-    this.render();
   }
 
   /** Player path: ask an active GM to run the transaction; await the result. */
@@ -658,10 +802,12 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const timeout = setTimeout(() => {
         ShopApp._pending.delete(requestId);
         resolve({ ok: false, message: game.i18n.localize('SCS.Warn.TxnTimeout') });
-      }, 15000);
+      }, REPLY_WAIT);
       ShopApp._pending.set(requestId, { resolve, timeout });
       // No user id here: the GM's client takes it from the server, not from us.
-      game.socket.emit(SOCKET_NAME, { type: SOCKET_TYPES.TXN_REQUEST, requestId, payload });
+      game.socket.emit(SOCKET_NAME, {
+        type: SOCKET_TYPES.TXN_REQUEST, requestId, payload: { ...payload, sentAt: game.time.serverTime },
+      });
     });
   }
 
@@ -676,8 +822,9 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static _summaryText(result) {
     const net = result.net ?? 0;
-    if (net > 0) return game.i18n.format('SCS.Notify.Paid', { amount: formatPrice(net), cur: result.currency });
-    if (net < 0) return game.i18n.format('SCS.Notify.Received', { amount: formatPrice(-net), cur: result.currency });
+    const amount = formatPrice(ShopApp.presetNow(), net);
+    if (net > 0) return game.i18n.format('SCS.Notify.Paid', { amount });
+    if (net < 0) return game.i18n.format('SCS.Notify.Received', { amount });
     return game.i18n.localize('SCS.Notify.EvenTrade');
   }
 
@@ -723,8 +870,10 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return [...merged.values()];
   }
 
-  static async _runTransaction({ merchantId, merchantUuid, buyerId, buyerUuid, lines }, requireShop) {
+  static async _runTransaction({ merchantId, merchantUuid, buyerId, buyerUuid, lines, sentAt }, requireShop) {
     const refuse = ShopApp._refuse;
+    // The player has given up on a request this old, and may have sent another.
+    if (sentAt !== undefined && !(game.time.serverTime - sentAt < REQUEST_LIFE)) return refuse('SCS.Warn.TxnTimeout');
     const merchant = ShopApp._resolveActor(merchantUuid, merchantId);
     const buyer = ShopApp._resolveActor(buyerUuid, buyerId);
     const deal = ShopApp._normalizeLines(lines);
@@ -748,7 +897,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const to = buying ? buyer : merchant;
       const item = from.items.get(itemId);
       const gone = buying ? 'SCS.Warn.GoneStock' : 'SCS.Warn.SellGone';
-      if (!item || !ShopApp._isMerchandise(item)) return refuse(gone, { name: item?.name ?? itemId });
+      if (!item || !ShopApp._isMerchandise(item)) return refuse(gone, { name: item?.name ?? game.i18n.localize('SCS.Warn.ThatItem') });
 
       let infinite = false;
       if (buying) {
@@ -767,14 +916,16 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const unit = buying
         ? ShopApp.buyUnitOf(merchant, preset, item)
         : ShopApp.sellUnitOf(merchant, preset, item);
-      const amount = roundCoin(unit * qty);
+      const amount = lineTotal(unit, qty);
       if (buying) buyTotal += amount; else sellTotal += amount;
       logLines.push({ name: item.name, qty, side, amount });
       gives.push({ actor: to, item, qty });
       if (!infinite) takes.push({ actor: from, item, qty });
     }
 
-    const net = roundCoin(buyTotal - sellTotal); // >0 buyer pays, <0 buyer receives
+    const net = wholeCoins(preset, buyTotal - sellTotal); // >0 buyer pays, <0 buyer receives
+    // Coins paid to an actor that can't hold them would vanish along with the goods.
+    if (net !== 0 && !hasPurse(preset, buyer)) return refuse('SCS.Warn.NoPurse', { name: buyer.name });
 
     // Every step that succeeds adds its reversal here; if a later one fails they
     // are run newest first, so a deal either completes or never happened.
@@ -790,8 +941,8 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
         const amount = Math.abs(net);
         const [payer, payee] = net > 0 ? [buyer, merchant] : [merchant, buyer];
         // The merchant's own coins only count when the world setting says so.
-        const hasPurse = (actor) => actor === buyer || !!cfg?.adjustMerchantCurrency;
-        if (hasPurse(payer)) {
+        const pays = (actor) => actor === buyer || !!cfg?.adjustMerchantCurrency;
+        if (pays(payer)) {
           if (!await adjustWealth(preset, payer, -amount)) {
             return payer === buyer
               ? refuse('SCS.Warn.CantAfford')
@@ -799,7 +950,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
           }
           undo.push(() => ShopApp._moveCoins(preset, payer, amount));
         }
-        if (hasPurse(payee)) {
+        if (pays(payee)) {
           await ShopApp._moveCoins(preset, payee, amount);
           undo.push(() => ShopApp._moveCoins(preset, payee, -amount));
         }
@@ -813,7 +964,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     } catch (err) {
       console.error(`${MODULE_ID} | transaction failed, undoing it`, err);
       const clean = await ShopApp._rollBack(undo);
-      ShopApp._broadcastUpdate(merchantId);
+      ShopApp._broadcastUpdate(merchant.uuid);
       if (clean) return refuse('SCS.Warn.TxnFailed');
       const result = refuse('SCS.Warn.UndoFailed', { buyer: buyer.name, merchant: merchant.name });
       ui.notifications.error(result.message, { permanent: true }); // the GM has to sort it out
@@ -823,11 +974,11 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
 
     // Record the transaction on the merchant and feed the GM's chat log.
-    await ShopApp._recordTransaction(merchant, buyer, logLines, net, baseLabel(preset))
+    await ShopApp._recordTransaction(merchant, buyer, logLines, net, preset)
       .catch(err => console.error(`${MODULE_ID} | failed to record transaction`, err));
 
-    ShopApp._broadcastUpdate(merchantId);
-    return { ok: true, net, currency: baseLabel(preset) };
+    ShopApp._broadcastUpdate(merchant.uuid);
+    return { ok: true, net };
   }
 
   /** Change an actor's coins, treating a refusal as an error. */
@@ -850,9 +1001,9 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   /** Refresh this client's shop window and tell every other viewer to do the same. */
-  static _broadcastUpdate(merchantId) {
-    ShopApp.instances.get(merchantId)?.render();
-    game.socket.emit(SOCKET_NAME, { type: SOCKET_TYPES.SHOP_UPDATED, merchantId });
+  static _broadcastUpdate(merchantUuid) {
+    ShopApp.instances.get(merchantUuid)?.render();
+    game.socket.emit(SOCKET_NAME, { type: SOCKET_TYPES.SHOP_UPDATED, merchantUuid });
   }
 
   // ── Transaction log ─────────────────────────────────────────────────────
@@ -862,9 +1013,9 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
    * capped) and whisper a summary card to the GMs so purchases can be followed
    * live from the chat log.
    */
-  static async _recordTransaction(merchant, buyer, lines, net, cur) {
+  static async _recordTransaction(merchant, buyer, lines, net, preset) {
     if (!lines.length) return;
-    const entry = { t: Date.now(), buyer: buyer.name, lines, net, cur };
+    const entry = { t: Date.now(), buyer: buyer.name, lines, net };
 
     const log = foundry.utils.deepClone(merchant.getFlag(MODULE_ID, FLAGS.TXN_LOG) ?? []);
     log.unshift(entry);
@@ -878,12 +1029,12 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
         ? game.i18n.localize('SCS.Log.Bought')
         : game.i18n.localize('SCS.Log.Sold');
       const qty = l.qty > 1 ? `${l.qty}× ` : '';
-      return `<li class="scs-txn-line ${l.side}">${verb} ${qty}${esc(l.name)} — ${formatPrice(l.amount)} ${esc(cur)}</li>`;
+      return `<li class="scs-txn-line ${l.side}">${verb} ${qty}${esc(l.name)} — ${esc(formatPrice(preset, l.amount, { selling: l.side === SHOP_MODE.SELL }))}</li>`;
     }).join('');
     const netLine = net > 0
-      ? game.i18n.format('SCS.Log.NetPaid',     { amount: formatPrice(net),  cur })
+      ? game.i18n.format('SCS.Log.NetPaid',     { amount: esc(formatPrice(preset, net)) })
       : net < 0
-        ? game.i18n.format('SCS.Log.NetReceived', { amount: formatPrice(-net), cur })
+        ? game.i18n.format('SCS.Log.NetReceived', { amount: esc(formatPrice(preset, net)) })
         : game.i18n.localize('SCS.Log.NetEven');
 
     const gmIds = game.users.filter(u => u.isGM).map(u => u.id);
@@ -910,7 +1061,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
           ? game.i18n.localize('SCS.Log.Bought')
           : game.i18n.localize('SCS.Log.Sold');
         const qty = l.qty > 1 ? `${l.qty}× ` : '';
-        return `<li class="scs-txn-line ${l.side}">${verb} ${qty}${esc(l.name)} — ${formatPrice(l.amount)} ${esc(e.cur)}</li>`;
+        return `<li class="scs-txn-line ${l.side}">${verb} ${qty}${esc(l.name)} — ${esc(formatPrice(this._preset, l.amount, { selling: l.side === SHOP_MODE.SELL }))}</li>`;
       }).join('');
       return `<div class="scs-txn-entry">
         <div class="scs-txn-entry-head"><strong>${esc(e.buyer)}</strong><span class="scs-txn-when">${esc(when)}</span></div>
@@ -942,15 +1093,12 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
   async _showToPlayers() {
     await ensurePlayersCanObserve(this.actor);
     // Players can only trade with actors marked as shops, and showing it to them
-    // makes it one. They open the world actor, which for an unlinked token is a
-    // separate document from the one shown here.
-    for (const actor of new Set([this.actor, game.actors.get(this.actor.id)])) {
-      if (actor && !actor.getFlag(MODULE_ID, FLAGS.IS_SHOP)) await actor.setFlag(MODULE_ID, FLAGS.IS_SHOP, true);
-    }
+    // makes it one.
+    if (!this.actor.getFlag(MODULE_ID, FLAGS.IS_SHOP)) await this.actor.setFlag(MODULE_ID, FLAGS.IS_SHOP, true);
     // Give the ownership change a moment to propagate so players' clients have
     // the actor + its items before they open the window.
     await new Promise(r => setTimeout(r, 300));
-    game.socket.emit(SOCKET_NAME, { type: SOCKET_TYPES.OPEN_SHOP, actorId: this.actor.id });
+    game.socket.emit(SOCKET_NAME, { type: SOCKET_TYPES.OPEN_SHOP, actorUuid: this.actor.uuid });
     ui.notifications.info(game.i18n.localize('SCS.Notify.Shared'));
   }
 
@@ -966,9 +1114,12 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const hasQty = foundry.utils.getProperty(item, 'system.quantity') !== undefined;
 
     // Merge into an identically-named item the actor already owns, if any — but
-    // never into gear a merchant is wearing, which isn't for sale.
-    const existing = actor.items.find(i => i.name === item.name && i.type === item.type
-      && !(toMerchant && ShopApp._isEquipped(i)));
+    // never into gear a merchant is wearing or has hidden, which isn't for sale,
+    // nor when either could be something else: unidentified items share names.
+    const price = JSON.stringify(item.system?.price);
+    const existing = ShopApp._isUnidentified(item) ? null : actor.items.find(i => i.name === item.name
+      && i.type === item.type && JSON.stringify(i.system?.price) === price && !ShopApp._isUnidentified(i)
+      && !(toMerchant && (ShopApp._isEquipped(i) || i.getFlag(MODULE_ID, FLAGS.NO_SELL))));
     if (existing && hasQty) {
       await ShopApp._changeQuantity(actor, existing.id, ShopApp._quantity(existing) + qty, undo);
       return;

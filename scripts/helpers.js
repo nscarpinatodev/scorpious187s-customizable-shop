@@ -55,20 +55,24 @@ export async function ensurePlayersCanObserve(actor) {
   return changed;
 }
 
+/**
+ * The reverse: take back the read access that ensurePlayersCanObserve gives.
+ * Anyone given more than that, such as an owner, keeps it.
+ */
+export async function stopPlayersObserving(actor) {
+  const { NONE, OBSERVER } = CONST.DOCUMENT_OWNERSHIP_LEVELS;
+  const ownership = foundry.utils.deepClone(actor.ownership ?? {});
+  let changed = false;
+  for (const id of ['default', ...game.users.filter(u => !u.isGM).map(u => u.id)]) {
+    if (ownership[id] === OBSERVER) { ownership[id] = NONE; changed = true; }
+  }
+  if (changed) await actor.update({ ownership });
+  return changed;
+}
+
 /** Whether the current user can read the actor's inventory. */
 export function canReadInventory(actor) {
   return game.user.isGM || actor.isOwner || actor.testUserPermission(game.user, 'OBSERVER');
-}
-
-/** Round currency to a sensible number of decimal places. */
-export function roundCoin(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
-
-/** Format a price for display, trimming trailing zeros. */
-export function formatPrice(n) {
-  const r = roundCoin(n);
-  return Number.isInteger(r) ? String(r) : r.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
 }
 
 /**
