@@ -75,7 +75,14 @@ Hooks.once('ready', async () => {
   });
 
   // ── Socket relay: open-for-players + player→GM transaction execution ──
-  game.socket.on(SOCKET_NAME, async (data) => {
+  // `senderId` is added by the Foundry server from the sender's own login. Any
+  // id inside `data` is written by the sending client and can be faked.
+  game.socket.on(SOCKET_NAME, async (data, senderId) => {
+    const sender = game.users.get(senderId);
+    if (!sender) return;
+    // Players only ever send trade requests; everything else comes from a GM.
+    if (data?.type !== SOCKET_TYPES.TXN_REQUEST && !sender.isGM) return;
+
     switch (data?.type) {
       case SOCKET_TYPES.OPEN_SHOP: {
         if (game.user.isGM) break; // GM already has it open
@@ -94,17 +101,16 @@ Hooks.once('ready', async () => {
         // Only the single primary active GM executes, to avoid double-runs.
         if (!isPrimaryGM()) break;
 
-        const requester = game.users.get(data.userId);
         // Resolve by UUID (handles unlinked-token actors) with an id fallback.
         const buyer = ShopApp._resolveActor(data.payload?.buyerUuid, data.payload?.buyerId);
-        // Security: the requesting user must own the buyer actor.
-        const allowed = requester && buyer && buyer.testUserPermission(requester, 'OWNER');
+        // Security: the user who sent this must own the buyer actor.
+        const allowed = buyer?.testUserPermission(sender, 'OWNER');
         const result = allowed
           ? await ShopApp.executeTransaction(data.payload)
           : { ok: false, message: game.i18n.localize('SCS.Warn.TxnFailed') };
 
         game.socket.emit(SOCKET_NAME, {
-          type: SOCKET_TYPES.TXN_RESULT, requestId: data.requestId, userId: data.userId, result,
+          type: SOCKET_TYPES.TXN_RESULT, requestId: data.requestId, userId: sender.id, result,
         });
         // Refresh the GM's own view if this shop is open.
         ShopApp.instances.get(data.payload?.merchantId)?.render();

@@ -526,9 +526,8 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
         resolve({ ok: false, message: game.i18n.localize('SCS.Warn.TxnTimeout') });
       }, 15000);
       ShopApp._pending.set(requestId, { resolve, timeout });
-      game.socket.emit(SOCKET_NAME, {
-        type: SOCKET_TYPES.TXN_REQUEST, requestId, userId: game.user.id, payload,
-      });
+      // No user id here: the GM's client takes it from the server, not from us.
+      game.socket.emit(SOCKET_NAME, { type: SOCKET_TYPES.TXN_REQUEST, requestId, payload });
     });
   }
 
