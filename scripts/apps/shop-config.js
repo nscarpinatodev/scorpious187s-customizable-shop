@@ -4,7 +4,7 @@ import {
 import { ThemeManager } from '../theme-manager.js';
 import { getThemeChoices } from '../data/theme-presets.js';
 import { getCurrencyPreset, getItemBaseValue, baseLabel } from '../data/currency-presets.js';
-import { ensurePlayersCanObserve } from '../helpers.js';
+import { ensurePlayersCanObserve, percentToMultiplier } from '../helpers.js';
 import { ShopApp } from './shop-app.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -100,8 +100,8 @@ export class ShopConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       [`flags.${MODULE_ID}.${FLAGS.IS_SHOP}`]: isShop,
       [`flags.${MODULE_ID}.${FLAGS.SHOP_NAME}`]: data.shopName?.trim() || '',
       // UI works in percent; flags store the multiplier (100% → 1.0).
-      [`flags.${MODULE_ID}.${FLAGS.MARKUP}`]: (Number(data.markup) / 100) || DEFAULT_MARKUP,
-      [`flags.${MODULE_ID}.${FLAGS.SELL_RATE}`]: (Number(data.sellRate) / 100) || DEFAULT_SELL_RATE,
+      [`flags.${MODULE_ID}.${FLAGS.MARKUP}`]: percentToMultiplier(data.markup, DEFAULT_MARKUP),
+      [`flags.${MODULE_ID}.${FLAGS.SELL_RATE}`]: percentToMultiplier(data.sellRate, DEFAULT_SELL_RATE),
       [`flags.${MODULE_ID}.${FLAGS.THEME}`]: data.themeOverride || '',
     };
     await this.actor.update(update);

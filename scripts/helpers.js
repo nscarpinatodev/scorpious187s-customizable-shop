@@ -21,13 +21,15 @@ export async function preloadTemplates() {
 /**
  * Resolve the actor that should act as the "player" side of a transaction:
  * a controlled token's actor first, then the user's assigned character.
+ * The merchant itself is never the buyer, even while its token is selected.
  */
-export function getActiveBuyerActor() {
-  const controlled = canvas?.tokens?.controlled ?? [];
+export function getActiveBuyerActor(merchant = null) {
+  const eligible = (actor) => !!actor && actor.id !== merchant?.id;
+  const controlled = (canvas?.tokens?.controlled ?? []).filter(t => !merchant || t?.actor?.id !== merchant.id);
   if (controlled.length === 1 && controlled[0]?.actor) return controlled[0].actor;
-  if (game.user?.character) return game.user.character;
+  if (eligible(game.user?.character)) return game.user.character;
   // Last resort: a single owned character.
-  const owned = game.actors?.filter(a => a.isOwner && a.type === 'character') ?? [];
+  const owned = game.actors?.filter(a => a.isOwner && a.type === 'character' && eligible(a)) ?? [];
   return owned.length === 1 ? owned[0] : null;
 }
 
@@ -66,4 +68,14 @@ export function roundCoin(n) {
 export function formatPrice(n) {
   const r = roundCoin(n);
   return Number.isInteger(r) ? String(r) : r.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+/**
+ * Convert a percentage typed into a form to the multiplier we store (50 → 0.5).
+ * 0 is a real choice; only a blank or invalid entry uses the fallback.
+ */
+export function percentToMultiplier(value, fallback) {
+  if (value === null || value === undefined || String(value).trim() === '') return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n / 100 : fallback;
 }

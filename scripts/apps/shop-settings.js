@@ -2,6 +2,7 @@ import { MODULE_ID, LIB_ID, SETTINGS, DEFAULT_MARKUP, DEFAULT_SELL_RATE } from '
 import { getThemeChoices } from '../data/theme-presets.js';
 import { getCurrencyPresetList } from '../data/currency-presets.js';
 import { ThemeManager } from '../theme-manager.js';
+import { percentToMultiplier } from '../helpers.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -63,8 +64,8 @@ export class ShopSettingsApp extends HandlebarsApplicationMixin(ApplicationV2) {
     });
     // UI works in percent; the setting stores the multiplier (100% → 1.0).
     await game.settings.set(MODULE_ID, SETTINGS.DEFAULTS, {
-      markup: (Number(data.markup) / 100) || DEFAULT_MARKUP,
-      sellRate: (Number(data.sellRate) / 100) || DEFAULT_SELL_RATE,
+      markup: percentToMultiplier(data.markup, DEFAULT_MARKUP),
+      sellRate: percentToMultiplier(data.sellRate, DEFAULT_SELL_RATE),
     });
     // The library's setting is the family-wide authority; this module's own
     // setting is kept as a mirror for older sibling releases that read it.
