@@ -1,4 +1,5 @@
-import { MODULE_ID, LIB_ID, SETTINGS, FLAGS } from './constants.js';
+import { MODULE_ID, FLAGS } from './constants.js';
+import { ThemeManager as LibThemeManager } from './lib.js';
 
 /**
  * Thin delegate to the shared library's ThemeManager (scorpious187s-lib).
@@ -13,10 +14,6 @@ import { MODULE_ID, LIB_ID, SETTINGS, FLAGS } from './constants.js';
  * flag on the merchant beats the family theme for that shop's window.
  */
 
-function libTheming() {
-  return game.modules.get(LIB_ID)?.api?.theming ?? null;
-}
-
 export class ThemeManager {
 
   /** Kept for template/back-compat; the lib is the single authority now. */
@@ -24,11 +21,7 @@ export class ThemeManager {
 
   /** The family-wide active theme id (lib is the authority). */
   static activeThemeId() {
-    try {
-      return game.settings.get(LIB_ID, 'theme') || 'fantasy-parchment';
-    } catch {
-      return 'fantasy-parchment';
-    }
+    return LibThemeManager.activeThemeId();
   }
 
   /**
@@ -43,16 +36,16 @@ export class ThemeManager {
 
   /** Apply the family theme (or an explicit id) globally. */
   static apply(themeId) {
-    return libTheming()?.ThemeManager.apply(themeId);
+    return LibThemeManager.apply(themeId);
   }
 
   /** Apply the theme to a single application element. */
   static applyToElement(el, themeId) {
-    libTheming()?.ThemeManager.applyToElement(el, MODULE_ID, themeId);
+    LibThemeManager.applyToElement(el, MODULE_ID, themeId);
   }
 
   /** Live-preview an arbitrary canonical var map (theme editor). */
   static previewVars(vars) {
-    libTheming()?.ThemeManager.previewVars(vars);
+    LibThemeManager.previewVars(vars);
   }
 }

@@ -4,8 +4,11 @@ import {
 } from '../constants.js';
 import { ThemeManager } from '../theme-manager.js';
 import {
-  getCurrencyPreset, getItemBaseValue, getWealth, adjustWealth, baseLabel, isStarfinder2e,
+  getCurrencyPreset, getItemBaseValue, getWealth, adjustWealth, baseLabel,
 } from '../data/currency-presets.js';
+import {
+  primaryGM, isPrimaryGM, itemTypeLabel, rawItemDescription, enrichItemDescription, extractItemStats,
+} from '../lib.js';
 import {
   getActiveBuyerActor, formatPrice, roundCoin, ensurePlayersCanObserve, canReadInventory,
 } from '../helpers.js';
@@ -35,6 +38,9 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** True while executeTransaction is mutating inventories; pauses re-renders. */
   static _transacting = false;
+
+  /** Tail of the transaction queue: deals run one at a time, in arrival order. */
+  static _queue = Promise.resolve();
 
   static DEFAULT_OPTIONS = {
     id: 'scs-shop',
@@ -182,14 +188,37 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
    *   • nested boolean `system.equipped.value`
    */
   static _isEquipped(item) {
-    if (typeof item.isEquipped === 'boolean') return item.isEquipped;
     const eq = foundry.utils.getProperty(item, 'system.equipped');
+    if (typeof item.isEquipped === 'boolean') {
+      // pf2e / sf2e call "carried" gear and slotless "worn" gear equipped just
+      // for being in someone's possession, which would hide most of a
+      // merchant's goods. Only investing such an item shows it is really in use.
+      const usage = foundry.utils.getProperty(item, 'system.usage');
+      const passive = usage?.type === 'carried'
+        || (usage?.type === 'worn' && !usage.where && eq?.carryType === 'worn');
+      return item.isEquipped && (!passive || eq?.invested === true);
+    }
     if (eq === true) return true;
     if (eq && typeof eq === 'object') {
       if (eq.value === true) return true;
       if (typeof eq.carryType === 'string') return ['held', 'worn'].includes(eq.carryType);
     }
     return false;
+  }
+
+  /** Mark plain item data as carried rather than equipped (same shapes as above). */
+  static _unequipData(data) {
+    const eq = foundry.utils.getProperty(data, 'system.equipped');
+    if (eq === true) foundry.utils.setProperty(data, 'system.equipped', false);
+    else if (eq && typeof eq === 'object') {
+      if (eq.value === true) eq.value = false;
+      if (typeof eq.carryType === 'string') {
+        eq.carryType = 'worn'; // pf2e's own default for gear that is just carried
+        eq.handsHeld = 0;
+        if ('inSlot' in eq) eq.inSlot = false;
+        if (eq.invested === true) eq.invested = false;
+      }
+    }
   }
 
   /** Items the merchant offers for sale (buy mode source). */
@@ -229,7 +258,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
   async _prepareContext(options) {
     const ctx = await super._prepareContext(options);
     const isGM = game.user.isGM;
-    const buyer = getActiveBuyerActor();
+    const buyer = getActiveBuyerActor(this.actor);
     const preset = this._preset;
     const themeId = ThemeManager.resolveThemeId(this.actor);
     const layoutSide = game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG)?.layoutSide === 'right'
@@ -302,12 +331,16 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this._hookThemeQt = Hooks.on('sqt.themeChanged', reapplyTheme);
       this._hookActor = Hooks.on('updateActor', (doc) => {
         if (ShopApp._transacting) return;
-        if (doc.id === this.actor.id || doc.id === getActiveBuyerActor()?.id) this.render();
+        if (doc.id === this.actor.id || doc.id === getActiveBuyerActor(this.actor)?.id) this.render();
       });
       this._hookItem = Hooks.on('updateItem', (item) => this._maybeRefresh(item));
       this._hookItemC = Hooks.on('createItem', (item) => this._maybeRefresh(item));
       this._hookItemD = Hooks.on('deleteItem', (item) => this._maybeRefresh(item));
       this._hookCfg = Hooks.on('scs.systemConfigChanged', () => this.render());
+      // Selecting a different token changes who is trading.
+      this._hookToken = Hooks.on('controlToken', foundry.utils.debounce(() => {
+        if (this.rendered) this.render();
+      }, 50));
       this._hooked = true;
     }
   }
@@ -317,7 +350,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // issues a single refresh (and a SHOP_UPDATED broadcast) when it finishes.
     if (ShopApp._transacting) return;
     const parentId = item.parent?.id;
-    if (parentId === this.actor.id || parentId === getActiveBuyerActor()?.id) this.render();
+    if (parentId === this.actor.id || parentId === getActiveBuyerActor(this.actor)?.id) this.render();
   }
 
   _onClose(options) {
@@ -329,6 +362,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     Hooks.off('createItem', this._hookItemC);
     Hooks.off('deleteItem', this._hookItemD);
     Hooks.off('scs.systemConfigChanged', this._hookCfg);
+    Hooks.off('controlToken', this._hookToken);
     this._hooked = false;
     ShopApp.instances.delete(this.actor.id);
   }
@@ -346,7 +380,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const itemId = target.dataset.itemId ?? target.closest('[data-item-id]')?.dataset.itemId;
     if (!itemId) return;
     const side = target.dataset.side ?? this._mode; // buy from merchant, sell from buyer
-    const sourceActor = side === SHOP_MODE.BUY ? this.actor : getActiveBuyerActor();
+    const sourceActor = side === SHOP_MODE.BUY ? this.actor : getActiveBuyerActor(this.actor);
     const item = sourceActor?.items.get(itemId);
     if (!item) return;
 
@@ -430,231 +464,24 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       isBuy: side === SHOP_MODE.BUY,
       name: item.name,
       img: item.img || DEFAULT_ITEM_IMG,
-      typeLabel: ShopApp._typeLabel(item),
+      typeLabel: itemTypeLabel(item),
       priceLabel: side === SHOP_MODE.BUY
         ? game.i18n.localize('SCS.Item.BuyPrice')
         : game.i18n.localize('SCS.Item.SellPrice'),
       price: formatPrice(unit),
       infinite,
       stock: infinite ? game.i18n.localize('SCS.Item.Unlimited') : ShopApp._quantity(item),
-      stats: ShopApp._extractStats(item),
-      descriptionHTML: await ShopApp._enrich(ShopApp._rawDescription(item), item),
+      // System-aware stat block and description, from the shared library.
+      stats: extractItemStats(item),
+      descriptionHTML: await enrichItemDescription(rawItemDescription(item), item),
     };
-  }
-
-  static async _enrich(html, item) {
-    if (!html) return '';
-    const TE = foundry.applications?.ux?.TextEditor?.implementation ?? globalThis.TextEditor;
-    try {
-      return await TE.enrichHTML(html, { secrets: false, relativeTo: item });
-    } catch {
-      return html;
-    }
-  }
-
-  static _rawDescription(item) {
-    const d = item.system?.description;
-    if (typeof d === 'string') return d;
-    return d?.value ?? d?.full ?? d?.gm ?? '';
-  }
-
-  static _typeLabel(item) {
-    const key = `TYPES.Item.${item.type}`;
-    const loc = game.i18n.localize(key);
-    return loc === key ? (item.type ?? '').replace(/^\w/, c => c.toUpperCase()) : loc;
-  }
-
-  /**
-   * System-aware stat extraction (weapon damage, armor, etc.). Dispatches to a
-   * per-system extractor; unknown systems fall back to a generic reader.
-   * Returns [{ label, value }]; missing fields are skipped.
-   */
-  static _extractStats(item) {
-    const id = game.system?.id ?? '';
-    let stats;
-    if (id === 'dnd5e') stats = ShopApp._stats5e(item);
-    else if (id === 'pf2e' || isStarfinder2e()) stats = ShopApp._statsPf2e(item);
-    else if (id === 'fallout') stats = ShopApp._statsFallout(item);
-    else stats = ShopApp._statsGeneric(item);
-    return stats.filter(s => s.value !== undefined && s.value !== null && s.value !== '');
-  }
-
-  /** Title-case a key: "smallGuns" / "speed_penalty" → "Small Guns" / "Speed Penalty". */
-  static _titleCase(s) {
-    if (s === undefined || s === null || s === '') return undefined;
-    return String(s)
-      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-      .replace(/[_-]+/g, ' ')
-      .replace(/\b\w/g, c => c.toUpperCase())
-      .trim();
-  }
-
-  // ── D&D 5e ──────────────────────────────────────────────────────────────
-  static _stats5e(item) {
-    const get = (p) => foundry.utils.getProperty(item, `system.${p}`);
-    const out = [];
-    const push = (label, value) => { if (value !== undefined && value !== null && value !== '') out.push({ label, value: String(value) }); };
-
-    // Damage — v3+ `damage.base` ({number, denomination, types}) or v2 `damage.parts`.
-    const base = get('damage.base');
-    if (base && (base.number != null || base.denomination != null)) {
-      const die = base.denomination ? `d${base.denomination}` : '';
-      const bonus = base.bonus ? ` + ${base.bonus}` : '';
-      const types = base.types instanceof Set ? [...base.types]
-        : Array.isArray(base.types) ? base.types : (base.type ? [base.type] : []);
-      const typeStr = types.length ? ' ' + types.map(t => ShopApp._titleCase(t)).join('/') : '';
-      push('Damage', `${base.number ?? 1}${die}${bonus}${typeStr}`.trim());
-    } else {
-      const parts = get('damage.parts');
-      if (Array.isArray(parts) && parts.length) {
-        push('Damage', parts.map(p => Array.isArray(p) ? `${p[0]}${p[1] ? ' ' + ShopApp._titleCase(p[1]) : ''}` : p).join(', '));
-      }
-    }
-
-    const range = get('range.value');
-    if (range) push('Range', `${range}${get('range.long') ? '/' + get('range.long') : ''} ${get('range.units') || 'ft'}`.trim());
-
-    if (get('armor.value') != null) push('Armor Class', get('armor.value'));
-    if (get('armor.dex') != null) push('Max Dex', `+${get('armor.dex')}`);
-
-    push('Properties', ShopApp._dnd5eProperties(item));
-    const weight = typeof get('weight') === 'object' ? get('weight.value') : get('weight');
-    if (weight) push('Weight', `${weight} lb`);
-    push('Rarity', ShopApp._titleCase(get('rarity')));
-    if (get('attunement')) push('Attunement', 'Required');
-    return out;
-  }
-
-  static _dnd5eProperties(item) {
-    const p = foundry.utils.getProperty(item, 'system.properties');
-    let keys = [];
-    if (p instanceof Set) keys = [...p];
-    else if (Array.isArray(p)) keys = p;
-    else if (p && typeof p === 'object') keys = Object.entries(p).filter(([, v]) => v === true).map(([k]) => k);
-    if (!keys.length) return undefined;
-    const labels = CONFIG?.DND5E?.itemProperties ?? {};
-    return keys.map(k => labels[k]?.label ?? ShopApp._titleCase(k)).join(', ');
-  }
-
-  // ── Pathfinder 2e / Starfinder 2e ───────────────────────────────────────
-  static _statsPf2e(item) {
-    const get = (p) => foundry.utils.getProperty(item, `system.${p}`);
-    const out = [];
-    const push = (label, value) => { if (value !== undefined && value !== null && value !== '') out.push({ label, value: String(value) }); };
-
-    // Weapon damage: { dice, die: "d6", damageType }
-    const die = get('damage.die');
-    if (die) {
-      const dtype = get('damage.damageType');
-      push('Damage', `${get('damage.dice') ?? 1}${die}${dtype ? ' ' + ShopApp._titleCase(dtype) : ''}`);
-    }
-    if (get('range')) push('Range', `${get('range')} ft`);
-    if (get('reload.value') !== undefined && get('reload.value') !== null && get('reload.value') !== '') push('Reload', get('reload.value'));
-
-    // Armor / shield
-    if (get('acBonus') != null) push('AC Bonus', get('acBonus') >= 0 ? `+${get('acBonus')}` : get('acBonus'));
-    if (get('dexCap') != null) push('Dex Cap', `+${get('dexCap')}`);
-    if (get('checkPenalty')) push('Check Penalty', get('checkPenalty'));
-    if (get('speedPenalty')) push('Speed Penalty', get('speedPenalty'));
-    if (get('hardness')) push('Hardness', get('hardness'));
-    if (get('hp.max')) push('HP', get('hp.max'));
-
-    push('Category', ShopApp._titleCase(get('category')));
-    push('Group', ShopApp._titleCase(get('group')?.value ?? get('group')));
-
-    const bulk = get('bulk.value');
-    if (bulk != null) push('Bulk', bulk === 0 ? '—' : (bulk === 0.1 ? 'L' : bulk));
-    if (get('level.value')) push('Level', get('level.value'));
-    push('Rarity', ShopApp._titleCase(get('traits.rarity')));
-    const traits = get('traits.value');
-    if (Array.isArray(traits) && traits.length) push('Traits', traits.map(t => ShopApp._titleCase(t)).join(', '));
-    return out;
-  }
-
-  // ── Fallout 2d20 ────────────────────────────────────────────────────────
-  static _statsFallout(item) {
-    const get = (p) => foundry.utils.getProperty(item, `system.${p}`);
-    const out = [];
-    const push = (label, value) => { if (value !== undefined && value !== null && value !== '') out.push({ label, value: String(value) }); };
-
-    // Weapon — damage and its nested ranked sub-objects live under `damage`.
-    if (get('damage.rating') != null) push('Damage', `${get('damage.rating')} CD`);
-    push('Damage Type', ShopApp._falloutFlags(get('damage.damageType')));
-    push('Effects', ShopApp._falloutRanked(get('damage.damageEffect')));
-    push('Qualities', ShopApp._falloutRanked(get('damage.weaponQuality')));
-    push('Weapon Type', ShopApp._titleCase(get('weaponType')));
-    if (get('fireRate')) push('Fire Rate', get('fireRate'));
-    if (get('range')) push('Range', ShopApp._titleCase(typeof get('range') === 'object' ? get('range.value') : get('range')));
-    if (get('ammo')) push('Ammo', typeof get('ammo') === 'object' ? get('ammo.value') : get('ammo'));
-    if (get('ammoPerShot') && !get('melee')) push('Ammo / Shot', get('ammoPerShot'));
-
-    // Armor / apparel — resistances and coverage (field shapes vary by version).
-    const res = (...paths) => {
-      for (const p of paths) { const v = get(p); if (v != null) return (typeof v === 'object' ? v.value : v); }
-      return undefined;
-    };
-    const phys = res('resistance.physical', 'physicalRes.value', 'physical.value');
-    const enrg = res('resistance.energy', 'energyRes.value', 'energy.value');
-    const rad = res('resistance.radiation', 'radiationRes.value', 'radiation.value');
-    if (phys != null) push('Physical DR', phys);
-    if (enrg != null) push('Energy DR', enrg);
-    if (rad != null) push('Radiation DR', rad);
-    push('Covers', ShopApp._falloutFlags(get('location')));
-
-    const weight = typeof get('weight') === 'object' ? get('weight.value') : get('weight');
-    if (weight) push('Weight', `${weight} lbs`);
-    push('Rarity', ShopApp._falloutRarity(get('rarity')));
-    return out;
-  }
-
-  /** Boolean map → active keys: { physical:true, energy:false } → "Physical". */
-  static _falloutFlags(obj) {
-    if (!obj || typeof obj !== 'object') return obj ? ShopApp._titleCase(obj) : undefined;
-    const on = Object.entries(obj).filter(([, v]) => v === true).map(([k]) => ShopApp._titleCase(k));
-    return on.length ? on.join(', ') : undefined;
-  }
-
-  /** Ranked map → active entries: { piercing_x:{value:1}, inaccurate:{value:-2} } → "Piercing, Inaccurate -2". */
-  static _falloutRanked(obj) {
-    if (!obj || typeof obj !== 'object') return undefined;
-    const out = [];
-    for (const [key, v] of Object.entries(obj)) {
-      const val = (v && typeof v === 'object') ? v.value : v;
-      if (!val) continue; // 0 / null → quality not present
-      const name = ShopApp._titleCase(key.replace(/_x$/, ''));
-      out.push(val === 1 ? name : `${name} ${val}`);
-    }
-    return out.length ? out.join(', ') : undefined;
-  }
-
-  static _falloutRarity(r) {
-    if (r == null || r === '') return undefined;
-    const labels = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary'];
-    return typeof r === 'number' ? (labels[r] ?? `Rarity ${r}`) : ShopApp._titleCase(r);
-  }
-
-  // ── Generic fallback ────────────────────────────────────────────────────
-  static _statsGeneric(item) {
-    const get = (p) => foundry.utils.getProperty(item, `system.${p}`);
-    const out = [];
-    const push = (label, value) => { if (value !== undefined && value !== null && value !== '') out.push({ label, value: String(value) }); };
-    const parts = get('damage.parts');
-    if (Array.isArray(parts) && parts.length) push('Damage', parts.map(p => Array.isArray(p) ? p.filter(Boolean).join(' ') : p).join(', '));
-    else if (get('damage.value')) push('Damage', `${get('damage.value')}${get('damage.type') ? ' ' + get('damage.type') : ''}`);
-    else if (typeof get('damage') === 'string') push('Damage', get('damage'));
-    push('Range', get('range.value') ?? (typeof get('range') === 'object' ? undefined : get('range')));
-    push('Armor', get('armor.value') ?? get('ac.value') ?? get('acBonus'));
-    const weight = typeof get('weight') === 'object' ? get('weight.value') : get('weight');
-    if (weight) push('Weight', weight);
-    push('Rarity', ShopApp._titleCase(get('rarity')));
-    return out;
   }
 
   // ── Checkout ───────────────────────────────────────────────────────────
 
   async _checkout() {
     if (this._cart.size === 0) return;
-    const buyer = getActiveBuyerActor();
+    const buyer = getActiveBuyerActor(this.actor);
     if (!buyer) {
       ui.notifications.warn(game.i18n.localize('SCS.Warn.NoBuyer'));
       return;
@@ -669,9 +496,13 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
       lines,
     };
 
-    // GMs execute directly; players relay the request to an active GM.
-    const result = game.user.isGM
-      ? await ShopApp.executeTransaction(payload)
+    // The primary GM executes directly; everyone else relays to them, so all
+    // deals pass through one queue. A GM may also trade with an actor that isn't
+    // marked as a shop, which only that GM's own client will allow.
+    const direct = isPrimaryGM()
+      || (game.user.isGM && !this.actor.getFlag(MODULE_ID, FLAGS.IS_SHOP));
+    const result = direct
+      ? await ShopApp.executeTransaction(payload, { requireShop: false })
       : await this._requestTransaction(payload);
 
     if (!result?.ok) {
@@ -685,7 +516,7 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** Player path: ask an active GM to run the transaction; await the result. */
   _requestTransaction(payload) {
-    if (!game.users.some(u => u.isGM && u.active)) {
+    if (!primaryGM()) {
       return Promise.resolve({ ok: false, message: game.i18n.localize('SCS.Warn.NoGM') });
     }
     const requestId = foundry.utils.randomID();
@@ -695,9 +526,8 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
         resolve({ ok: false, message: game.i18n.localize('SCS.Warn.TxnTimeout') });
       }, 15000);
       ShopApp._pending.set(requestId, { resolve, timeout });
-      game.socket.emit(SOCKET_NAME, {
-        type: SOCKET_TYPES.TXN_REQUEST, requestId, userId: game.user.id, payload,
-      });
+      // No user id here: the GM's client takes it from the server, not from us.
+      game.socket.emit(SOCKET_NAME, { type: SOCKET_TYPES.TXN_REQUEST, requestId, payload });
     });
   }
 
@@ -721,50 +551,100 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
    * Authoritative transaction executor — runs on a client with permission to
    * modify both actors (the GM). Recomputes all prices from live documents;
    * never trusts client-supplied prices. Returns { ok, message?, net?, currency? }.
+   *
+   * Deals are queued, so each one is checked against the stock and coins the
+   * previous one left behind. `requireShop: false` lets a GM trade with an actor
+   * that isn't marked as a shop; never pass it for a player's request.
    */
-  static async executeTransaction({ merchantId, merchantUuid, buyerId, buyerUuid, lines }) {
+  static executeTransaction(payload, { requireShop = true } = {}) {
+    const run = ShopApp._queue
+      .then(() => ShopApp._runTransaction(payload, requireShop))
+      .catch(err => {
+        console.error(`${MODULE_ID} | transaction failed`, err);
+        return ShopApp._refuse('SCS.Warn.TxnFailed');
+      });
+    ShopApp._queue = run;
+    return run;
+  }
+
+  static _refuse(key, data) {
+    return { ok: false, message: data ? game.i18n.format(key, data) : game.i18n.localize(key) };
+  }
+
+  /**
+   * Check the requested lines and combine repeats of the same item, so stock is
+   * compared with the full amount asked for. Returns null if any line is invalid.
+   */
+  static _normalizeLines(lines) {
+    if (!Array.isArray(lines) || !lines.length) return null;
+    const merged = new Map();
+    for (const { side, itemId, qty } of lines.map(l => l ?? {})) {
+      if (side !== SHOP_MODE.BUY && side !== SHOP_MODE.SELL) return null;
+      if (!Number.isSafeInteger(qty) || qty < 1) return null;
+      const key = `${side}::${itemId}`;
+      const line = merged.get(key);
+      if (line) line.qty += qty;
+      else merged.set(key, { side, itemId, qty });
+    }
+    return [...merged.values()];
+  }
+
+  static async _runTransaction({ merchantId, merchantUuid, buyerId, buyerUuid, lines }, requireShop) {
+    const refuse = ShopApp._refuse;
     const merchant = ShopApp._resolveActor(merchantUuid, merchantId);
     const buyer = ShopApp._resolveActor(buyerUuid, buyerId);
-    if (!merchant || !buyer) return { ok: false, message: game.i18n.localize('SCS.Warn.TxnFailed') };
+    const deal = ShopApp._normalizeLines(lines);
+    if (!merchant || !buyer || merchant.uuid === buyer.uuid || !deal) return refuse('SCS.Warn.TxnFailed');
+    if (requireShop && !merchant.getFlag(MODULE_ID, FLAGS.IS_SHOP))
+      return refuse('SCS.Warn.NotAShop', { name: merchant.name });
 
     const preset = ShopApp.presetNow();
     const cfg = game.settings.get(MODULE_ID, SETTINGS.SYSTEM_CONFIG);
-    const buys = lines.filter(l => l.side === SHOP_MODE.BUY);
-    const sells = lines.filter(l => l.side === SHOP_MODE.SELL);
 
     let buyTotal = 0;
     let sellTotal = 0;
     const logLines = [];
+    const gives = [];
+    const takes = [];
 
-    // Validate + price the buy side against the merchant's live stock.
-    for (const l of buys) {
-      const item = merchant.items.get(l.itemId);
-      if (!item) return { ok: false, message: game.i18n.format('SCS.Warn.GoneStock', { name: l.itemId }) };
-      // Guard: the merchant may have equipped this item after it entered the cart.
-      if (ShopApp._isEquipped(item)) return { ok: false, message: game.i18n.format('SCS.Warn.Equipped', { name: item.name }) };
-      const infinite = !!item.getFlag(MODULE_ID, FLAGS.INFINITE);
-      if (!infinite && ShopApp._quantity(item) < l.qty)
-        return { ok: false, message: game.i18n.format('SCS.Warn.StockLimit', { name: item.name, max: ShopApp._quantity(item) }) };
-      const amount = roundCoin(ShopApp.buyUnitOf(merchant, preset, item) * l.qty);
-      buyTotal += amount;
-      logLines.push({ name: item.name, qty: l.qty, side: SHOP_MODE.BUY, amount });
-    }
-    // Validate + price the sell side against the buyer's live inventory.
-    for (const l of sells) {
-      const item = buyer.items.get(l.itemId);
-      if (!item || ShopApp._quantity(item) < l.qty)
-        return { ok: false, message: game.i18n.format('SCS.Warn.SellGone', { name: item?.name ?? l.itemId }) };
-      const amount = roundCoin(ShopApp.sellUnitOf(merchant, preset, item) * l.qty);
-      sellTotal += amount;
-      logLines.push({ name: item.name, qty: l.qty, side: SHOP_MODE.SELL, amount });
+    // Validate + price every line against the live inventories.
+    for (const { side, itemId, qty } of deal) {
+      const buying = side === SHOP_MODE.BUY;
+      const from = buying ? merchant : buyer;
+      const to = buying ? buyer : merchant;
+      const item = from.items.get(itemId);
+      const gone = buying ? 'SCS.Warn.GoneStock' : 'SCS.Warn.SellGone';
+      if (!item || !ShopApp._isMerchandise(item)) return refuse(gone, { name: item?.name ?? itemId });
+
+      let infinite = false;
+      if (buying) {
+        // Guard: the merchant may have hidden or equipped it after it was carted.
+        if (item.getFlag(MODULE_ID, FLAGS.NO_SELL)) return refuse(gone, { name: item.name });
+        if (ShopApp._isEquipped(item)) return refuse('SCS.Warn.Equipped', { name: item.name });
+        infinite = !!item.getFlag(MODULE_ID, FLAGS.INFINITE);
+      }
+      const stock = ShopApp._quantity(item);
+      if (!infinite && stock < qty) {
+        return buying
+          ? refuse('SCS.Warn.StockLimit', { name: item.name, max: stock })
+          : refuse(gone, { name: item.name });
+      }
+
+      const unit = buying
+        ? ShopApp.buyUnitOf(merchant, preset, item)
+        : ShopApp.sellUnitOf(merchant, preset, item);
+      const amount = roundCoin(unit * qty);
+      if (buying) buyTotal += amount; else sellTotal += amount;
+      logLines.push({ name: item.name, qty, side, amount });
+      gives.push({ actor: to, item, qty });
+      if (!infinite) takes.push({ actor: from, item, qty });
     }
 
     const net = roundCoin(buyTotal - sellTotal); // >0 buyer pays, <0 buyer receives
-    if (net !== 0) {
-      const ok = await adjustWealth(preset, buyer, -net);
-      if (!ok) return { ok: false, message: game.i18n.localize('SCS.Warn.CantAfford') };
-      if (cfg?.adjustMerchantCurrency) await adjustWealth(preset, merchant, net).catch(() => {});
-    }
+
+    // Every step that succeeds adds its reversal here; if a later one fails they
+    // are run newest first, so a deal either completes or never happened.
+    const undo = [];
 
     // Suppress the document-change re-renders that every open shop window would
     // otherwise fire on each create/delete during this loop. Those re-renders,
@@ -772,32 +652,38 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // merchant-side removals from completing. We refresh once at the end.
     ShopApp._transacting = true;
     try {
-      // Resolve every item document up front, before any create/delete mutates
-      // the collections we're iterating, so no reference goes stale mid-loop.
-      const buyOps = buys
-        .map(l => ({ item: merchant.items.get(l.itemId), qty: l.qty }))
-        .filter(o => o.item);
-      const sellOps = sells
-        .map(l => ({ item: buyer.items.get(l.itemId), qty: l.qty }))
-        .filter(o => o.item);
-
-      for (const { item, qty } of buyOps) {
-        const infinite = !!item.getFlag(MODULE_ID, FLAGS.INFINITE);
-        try {
-          await ShopApp._giveItem(buyer, item, qty);
-          if (!infinite) await ShopApp._takeItem(merchant, item, qty);
-        } catch (err) {
-          console.error(`${MODULE_ID} | buy op failed for "${item?.name}"`, err);
+      if (net !== 0) {
+        const amount = Math.abs(net);
+        const [payer, payee] = net > 0 ? [buyer, merchant] : [merchant, buyer];
+        // The merchant's own coins only count when the world setting says so.
+        const hasPurse = (actor) => actor === buyer || !!cfg?.adjustMerchantCurrency;
+        if (hasPurse(payer)) {
+          if (!await adjustWealth(preset, payer, -amount)) {
+            return payer === buyer
+              ? refuse('SCS.Warn.CantAfford')
+              : refuse('SCS.Warn.MerchantCantAfford', { name: merchant.name });
+          }
+          undo.push(() => ShopApp._moveCoins(preset, payer, amount));
+        }
+        if (hasPurse(payee)) {
+          await ShopApp._moveCoins(preset, payee, amount);
+          undo.push(() => ShopApp._moveCoins(preset, payee, -amount));
         }
       }
-      for (const { item, qty } of sellOps) {
-        try {
-          await ShopApp._giveItem(merchant, item, qty);
-          await ShopApp._takeItem(buyer, item, qty);
-        } catch (err) {
-          console.error(`${MODULE_ID} | sell op failed for "${item?.name}"`, err);
-        }
-      }
+      // Hand everything over before removing anything, so undoing a refused item
+      // rarely has to bring back a deleted one.
+      for (const { actor, item, qty } of gives)
+        await ShopApp._giveItem(actor, item, qty, { undo, toMerchant: actor === merchant });
+      for (const { actor, item, qty } of takes)
+        await ShopApp._takeItem(actor, item, qty, { undo });
+    } catch (err) {
+      console.error(`${MODULE_ID} | transaction failed, undoing it`, err);
+      const clean = await ShopApp._rollBack(undo);
+      ShopApp._broadcastUpdate(merchantId);
+      if (clean) return refuse('SCS.Warn.TxnFailed');
+      const result = refuse('SCS.Warn.UndoFailed', { buyer: buyer.name, merchant: merchant.name });
+      ui.notifications.error(result.message, { permanent: true }); // the GM has to sort it out
+      return result;
     } finally {
       ShopApp._transacting = false;
     }
@@ -806,11 +692,33 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     await ShopApp._recordTransaction(merchant, buyer, logLines, net, baseLabel(preset))
       .catch(err => console.error(`${MODULE_ID} | failed to record transaction`, err));
 
-    // Refresh the executor's own open window now that the guard is lifted, and
-    // tell every other client viewing this shop to refresh its stock display.
+    ShopApp._broadcastUpdate(merchantId);
+    return { ok: true, net, currency: baseLabel(preset) };
+  }
+
+  /** Change an actor's coins, treating a refusal as an error. */
+  static async _moveCoins(preset, actor, delta) {
+    if (!await adjustWealth(preset, actor, delta)) throw new Error(`could not adjust coins of "${actor.name}"`);
+  }
+
+  /** Run the reversals newest first. Returns false if any of them failed. */
+  static async _rollBack(undo) {
+    let clean = true;
+    for (const step of undo.reverse()) {
+      try {
+        await step();
+      } catch (err) {
+        clean = false;
+        console.error(`${MODULE_ID} | could not undo part of a failed transaction`, err);
+      }
+    }
+    return clean;
+  }
+
+  /** Refresh this client's shop window and tell every other viewer to do the same. */
+  static _broadcastUpdate(merchantId) {
     ShopApp.instances.get(merchantId)?.render();
     game.socket.emit(SOCKET_NAME, { type: SOCKET_TYPES.SHOP_UPDATED, merchantId });
-    return { ok: true, net, currency: baseLabel(preset) };
   }
 
   // ── Transaction log ─────────────────────────────────────────────────────
@@ -899,6 +807,12 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
   /** GM action: grant read access + broadcast the shop to all player clients. */
   async _showToPlayers() {
     await ensurePlayersCanObserve(this.actor);
+    // Players can only trade with actors marked as shops, and showing it to them
+    // makes it one. They open the world actor, which for an unlinked token is a
+    // separate document from the one shown here.
+    for (const actor of new Set([this.actor, game.actors.get(this.actor.id)])) {
+      if (actor && !actor.getFlag(MODULE_ID, FLAGS.IS_SHOP)) await actor.setFlag(MODULE_ID, FLAGS.IS_SHOP, true);
+    }
     // Give the ownership change a moment to propagate so players' clients have
     // the actor + its items before they open the window.
     await new Promise(r => setTimeout(r, 300));
@@ -906,35 +820,69 @@ export class ShopApp extends HandlebarsApplicationMixin(ApplicationV2) {
     ui.notifications.info(game.i18n.localize('SCS.Notify.Shared'));
   }
 
-  /** Clone `qty` of `item` onto `actor` (merges quantity into an existing copy). */
-  static async _giveItem(actor, item, qty) {
+  /**
+   * Clone `qty` of `item` onto `actor` (merges quantity into an existing copy).
+   * Throws if the system or another module blocks it; pushes reversals to `undo`.
+   */
+  static async _giveItem(actor, item, qty, { undo, toMerchant = false }) {
     const data = item.toObject();
     delete data._id;
     if (data.flags) delete data.flags[MODULE_ID]; // strip shop flags
+    ShopApp._unequipData(data);
     const hasQty = foundry.utils.getProperty(item, 'system.quantity') !== undefined;
 
-    // Merge into an identically-named item the actor already owns, if any.
-    const existing = actor.items.find(i => i.name === item.name && i.type === item.type);
+    // Merge into an identically-named item the actor already owns, if any — but
+    // never into gear a merchant is wearing, which isn't for sale.
+    const existing = actor.items.find(i => i.name === item.name && i.type === item.type
+      && !(toMerchant && ShopApp._isEquipped(i)));
     if (existing && hasQty) {
-      await ShopApp._setQuantity(existing, ShopApp._quantity(existing) + qty);
+      await ShopApp._changeQuantity(actor, existing.id, ShopApp._quantity(existing) + qty, undo);
       return;
     }
-    if (hasQty) {
-      ShopApp._setQuantityData(data, qty);
-      await actor.createEmbeddedDocuments('Item', [data]);
-    } else {
-      // No quantity concept — create N copies.
-      await actor.createEmbeddedDocuments('Item', Array.from({ length: qty }, () => foundry.utils.deepClone(data)));
-    }
+
+    if (hasQty) ShopApp._setQuantityData(data, qty);
+    // No quantity concept — create N copies.
+    const copies = hasQty ? [data] : Array.from({ length: qty }, () => foundry.utils.deepClone(data));
+    // A blocked creation doesn't throw: the document is just missing from the result.
+    const created = (await actor.createEmbeddedDocuments('Item', copies) ?? []).filter(Boolean);
+    undo.push(async () => {
+      const ids = created.map(d => d.id).filter(id => actor.items.get(id));
+      if (ids.length) await actor.deleteEmbeddedDocuments('Item', ids);
+      if (ids.some(id => actor.items.get(id))) throw new Error(`could not take "${item.name}" back`);
+    });
+    if (created.length < copies.length) throw new Error(`"${item.name}" could not be added to "${actor.name}"`);
   }
 
-  /** Remove `qty` of `item` from its actor (delete when depleted). */
-  static async _takeItem(actor, item, qty) {
-    const hasQty = foundry.utils.getProperty(item, 'system.quantity') !== undefined;
-    if (!hasQty) { await item.delete(); return; }
-    const remaining = ShopApp._quantity(item) - qty;
-    if (remaining > 0) await ShopApp._setQuantity(item, remaining);
-    else await item.delete();
+  /** Remove `qty` of `item` from its actor (delete when depleted). Throws if blocked. */
+  static async _takeItem(actor, item, qty, { undo }) {
+    const live = actor.items.get(item.id);
+    if (!live) throw new Error(`"${item.name}" is no longer on "${actor.name}"`);
+    const hasQty = foundry.utils.getProperty(live, 'system.quantity') !== undefined;
+    const remaining = hasQty ? ShopApp._quantity(live) - qty : 0;
+    if (remaining > 0) {
+      await ShopApp._changeQuantity(actor, live.id, remaining, undo);
+      return;
+    }
+    const data = live.toObject();
+    await live.delete();
+    if (actor.items.get(item.id)) throw new Error(`"${item.name}" could not be removed from "${actor.name}"`);
+    undo.push(async () => {
+      const restored = await actor.createEmbeddedDocuments('Item', [data], { keepId: true });
+      if (!restored?.length) throw new Error(`could not restore "${item.name}"`);
+    });
+  }
+
+  /** Set an owned item's quantity and make sure it took. */
+  static async _changeQuantity(actor, itemId, quantity, undo) {
+    const before = ShopApp._quantity(actor.items.get(itemId));
+    const write = async (q) => {
+      await ShopApp._setQuantity(actor.items.get(itemId), q);
+      // Look the item up again: updating an unlinked token's item replaces it.
+      const item = actor.items.get(itemId);
+      if (!item || ShopApp._quantity(item) !== q) throw new Error(`could not change the quantity of "${item?.name ?? itemId}"`);
+    };
+    await write(quantity);
+    undo.push(() => write(before));
   }
 
   static _quantityPath(item) {
