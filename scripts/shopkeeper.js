@@ -13,6 +13,9 @@ const LARGEST = 800;
 /** How far a color may be from the background's and still belong to it (0-441). */
 const NEAR = 30;
 
+/** The same, along the lower edges: a dark coat there may be close to a black background. */
+const NEARLY_SAME = 10;
+
 /** A figure taller than this many times its width is shown from the knees up. */
 const TALLEST = 1.7;
 
@@ -51,11 +54,13 @@ async function cutOut(src) {
   if (edge.filter(i => p[i * 4 + 3] < 30).length < edge.length / 2) {
     const middle = k => edge.map(i => p[i * 4 + k]).sort((a, b) => a - b)[edge.length >> 1];
     const plain = [middle(0), middle(1), middle(2)];
-    const near = i => Math.hypot(p[i * 4] - plain[0], p[i * 4 + 1] - plain[1], p[i * 4 + 2] - plain[2]) < NEAR;
+    const off = i => Math.hypot(p[i * 4] - plain[0], p[i * 4 + 1] - plain[1], p[i * 4 + 2] - plain[2]);
+    const near = i => off(i) < NEAR;
     if (edge.filter(near).length < edge.length * .85) return { kind: 'painted', src };
 
     // Spread in from the edges, so that the same color inside the figure stays.
     const gone = new Uint8Array(w * h), next = edge.filter(near);
+    for (let y = Math.ceil(h * .6); y < h; y++) next.push(...[y * w, y * w + w - 1].filter(i => off(i) < NEARLY_SAME));
     for (const i of next) gone[i] = 1;
     let count = 0;
     const spread = j => { if (!gone[j] && near(j)) { gone[j] = 1; next.push(j); } };
