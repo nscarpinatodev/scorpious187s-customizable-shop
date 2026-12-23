@@ -30,7 +30,7 @@ export class ShopConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   };
 
   static PARTS = {
-    config: { template: `modules/${MODULE_ID}/templates/shop-config.hbs`, scrollable: ['.scs-config-items'] },
+    config: { template: `modules/${MODULE_ID}/templates/shop-config.hbs`, scrollable: [''] },
   };
 
   constructor(actor, options = {}) {
